@@ -16,6 +16,9 @@ fi
 
 mkdir -p "$RUN_DIR"
 
+# Local secrets live outside the repo — see the comment in run.sh.
+[ -f "$RUN_DIR/env" ] && . "$RUN_DIR/env"
+
 serving() { curl -s -o /dev/null --max-time 2 "http://localhost:$PORT/"; }
 
 open_ui() {
