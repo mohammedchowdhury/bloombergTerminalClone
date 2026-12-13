@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- the app renders API-derived data into HTML everywhere: this CSP is the
+     backstop that turns any residual injection into a non-event. style-src
+     allows inline style attributes (charts, bars); everything else stays same-origin. -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
+<title>BLMBRG Terminal — Clone</title>
+<link rel="icon" href="favicon.svg">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="css/terminal.css">
+</head>
+<body>
+
+<div id="boot">
+  <pre id="boot-log"></pre>
+  <div id="boot-go" hidden>PRESS <b>&lt;GO&gt;</b> TO CONTINUE<span class="crt">▊</span></div>
+</div>
+
+<header id="top">
+  <div id="logo"><b>BLOOMBERG</b><sup>®</sup><span>TERMINAL&nbsp;CLONE</span></div>
+  <div id="cmdwrap">
+    <span id="cmd-label">&lt;GO&gt;</span>
+    <input id="cmd" autocomplete="off" spellcheck="false" autocapitalize="characters"
+           placeholder="Enter Command" aria-label="Command line">
+    <div id="ac" hidden></div>
+  </div>
+  <div id="clocks"></div>
+  <div id="themeb" title="Phosphor theme">
+    <button data-th="green" title="P1 green">P1</button><button data-th="amber" class="on" title="P3 amber">P3</button><button data-th="white" title="P4 white">P4</button>
+  </div>
+  <div id="laybar" title="Panel layout">
+    <button data-lay="1">1</button><button data-lay="2">2</button><button data-lay="3" class="on">3</button><button data-lay="4">4</button>
+  </div>
+</header>
+
+<nav id="fkeys"></nav>
+
+<main id="grid" class="lay3"></main>
+
+<footer id="tape"><div id="tape-track"></div></footer>
+
+<div id="status">
+  <span class="dot" id="st-dot"></span>
+  <span id="st-conn">CONNECTING</span>
+  <span class="sep">·</span>
+  <span id="st-feed">FEED —</span>
+  <span class="sep">·</span>
+  <span id="st-msgs">MSGS 0</span>
+  <span class="sep">·</span>
+  <span id="st-sess">SESSION —</span>
+  <span class="grow"></span>
+  <span id="st-user">USER&nbsp;OPERATOR</span>
+  <span class="sep">·</span>
+  <span id="st-note">EDUCATIONAL CLONE — NOT AFFILIATED WITH BLOOMBERG L.P.</span>
+</div>
+
+<div id="toasts"></div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
