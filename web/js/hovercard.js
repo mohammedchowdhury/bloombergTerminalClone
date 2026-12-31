@@ -185,7 +185,6 @@ function show(sym, x, y) {
       cell('HIGH', q && q.high != null ? fmtPx(q.high, D) : null),
       cell('LOW', q && q.low != null ? fmtPx(q.low, D) : null),
       cell('PREV', q && q.prev_close != null ? fmtPx(q.prev_close, D) : null),
-      cell('VWAP', q && q.vwap != null ? fmtPx(q.vwap, D) : null),
       cell('VOL', q && q.volume != null ? fmtVol(q.volume) : null),
       cell('52W', q && q.ylow != null && q.yhigh != null
         ? `${fmtPx(q.ylow, D)}–${fmtPx(q.yhigh, D)}` : null),

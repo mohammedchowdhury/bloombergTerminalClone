@@ -1,13 +1,12 @@
 #!/bin/sh
 # Bloomberg Terminal clone: build and start the server.
-# Usage: ./run.sh [--open]   (env: PORT=8337 BLOOM_DATA=live|auto|sim)
+# Usage: ./run.sh [--open]   (env: PORT=8337)
 cd "$(dirname "$0")" || exit 1
 
 PORT="${PORT:-8337}"
-BLOOM_DATA="${BLOOM_DATA:-live}"
 # build output is large: keep it out of the project folder (and out of iCloud)
 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/bloomterm-target}"
-export PORT BLOOM_DATA CARGO_TARGET_DIR
+export PORT CARGO_TARGET_DIR
 
 [ -f "$HOME/.bloombergterminal/env" ] && . "$HOME/.bloombergterminal/env"
 

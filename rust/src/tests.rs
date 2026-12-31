@@ -1,7 +1,7 @@
 use crate::alpha::{event_study, factors, roll_max, swing, walk_forward, Ranker};
 use crate::filings::*;
 use crate::live::{parse_cnbc, parse_fomc, parse_rss, Breaker, Quote};
-use crate::market::{Bar, Market, Mode};
+use crate::market::{Bar, Market};
 use crate::server::{disk_file, parse_query, Request};
 use crate::util::*;
 use crate::{bonds, desk, feeds, hub, options};
@@ -16,7 +16,6 @@ fn rng_and_rounding_match_cpython() {
     let mut r = PyRandom::new(2026);
     assert_eq!((r.random(), r.randint(1, 100)), include!("../data/rng_2026.in"));
     assert_eq!((rd(2.675, 2), rd(0.5, 0), ri(2.5), ri(3.5)), (2.67, 0.0, 2, 4));
-    assert_eq!((commas(1234567.891, 2), commas(-999.0, 0)), ("1,234,567.89".into(), "-999".into()));
 }
 
 #[test]
@@ -28,8 +27,8 @@ fn money_keeps_its_sign() {
 }
 
 #[test]
-fn live_only_shows_nothing_simulated() {
-    let mut m = Market::new(Mode::Live);
+fn nothing_is_shown_without_a_real_quote() {
+    let mut m = Market::new();
     assert!(m.quote("AAPL US Equity").is_none());
     assert!(m.quote("T 4.0 08/34 Govt").is_none()); // curve leg not real yet
     assert!(m.ensure_cross("AUD", "JPY").is_none());
@@ -39,15 +38,12 @@ fn live_only_shows_nothing_simulated() {
     m.apply_quote("AAPL US Equity", &quote(200.0, 198.0));
     let q = m.quote("AAPL US Equity").unwrap();
     assert_eq!((&q["px"], &q["chg"]), (&json!(200.0), &json!(2.0)));
-    assert!(["bid", "ask", "vwap", "yhigh", "eps"].iter().all(|k| q[*k].is_null()));
-    let before = m.uni["AAPL US Equity"].ts;
-    m.tick();
-    assert_eq!(m.uni["AAPL US Equity"].ts, before);
+    assert!(["yhigh", "ylow", "pe", "dy"].iter().all(|k| q[*k].is_null()));
 }
 
 #[test]
 fn quotes_adopt_roll_over_and_keep_extremes() {
-    let mut m = Market::new(Mode::Live);
+    let mut m = Market::new();
     let s = "USGG2YR Index";
     m.apply_quote(s, &quote(4.852, 4.839)); // no open/high/low in the feed
     let i = &m.uni[s];
@@ -63,7 +59,7 @@ fn quotes_adopt_roll_over_and_keep_extremes() {
 
 #[test]
 fn cross_change_comes_from_its_legs() {
-    let mut m = Market::new(Mode::Live);
+    let mut m = Market::new();
     m.apply_quote("AUDUSD Curncy", &quote(0.66, 0.65));
     m.apply_quote("USDJPY Curncy", &quote(150.0, 148.0));
     let s = m.ensure_cross("AUD", "JPY").unwrap();
@@ -74,7 +70,7 @@ fn cross_change_comes_from_its_legs() {
 
 #[test]
 fn bond_change_follows_the_curve() {
-    let mut m = Market::new(Mode::Live);
+    let mut m = Market::new();
     let q = Quote { high: Some(4.12), low: Some(3.99), open: Some(4.0), ..quote(4.10, 4.00) };
     m.apply_quote("USGG10YR Index", &q);
     let b = m.quote("T 4.0 08/34 Govt").unwrap();
@@ -96,8 +92,8 @@ fn bond_and_option_math() {
 
 #[test]
 fn restored_symbols_skip_junk() {
-    let mut m = Market::new(Mode::Live);
-    let bad = json!({"JUNK": 1, "AAAA Index": {"px": 1}, "TOOLONGX US Equity": {}, "OK US Equity": {"px": "x"}, "Z US Equity": {"px": -1}});
+    let mut m = Market::new();
+    let bad = json!({"JUNK": 1, "AAAA Index": {"px": 1}, "TOOLONGX US Equity": {}});
     for v in [json!(null), json!([]), json!("x"), bad] {
         assert_eq!(m.restore_discovered(&v), 0);
     }
@@ -383,4 +379,99 @@ fn http_server_survives_hostile_traffic() {
         get(p, "Connection: close\r\n").starts_with("HTTP/1.1 200")
     });
     assert!(ok.iter().all(|x| *x));
+}
+
+// --- CPython-compatible random.Random --------------------------------------
+// The golden scanner answers were made from Python's generator, so the test data
+// has to be drawn from the same one.
+
+struct PyRandom {
+    mt: [u32; 624],
+    idx: usize,
+    gauss_next: Option<f64>,
+}
+
+impl PyRandom {
+    fn new(seed: u64) -> Self {
+        let mut key = vec![seed as u32];
+        if seed >> 32 != 0 {
+            key.push((seed >> 32) as u32);
+        }
+        let mut mt = [0u32; 624];
+        mt[0] = 19_650_218;
+        for i in 1..624 {
+            mt[i] = 1_812_433_253u32.wrapping_mul(mt[i - 1] ^ (mt[i - 1] >> 30)).wrapping_add(i as u32);
+        }
+        let (mut i, mut j) = (1, 0);
+        for _ in 0..624 {
+            mt[i] = (mt[i] ^ (mt[i - 1] ^ (mt[i - 1] >> 30)).wrapping_mul(1_664_525))
+                .wrapping_add(key[j])
+                .wrapping_add(j as u32);
+            i += 1;
+            j = (j + 1) % key.len();
+            if i == 624 {
+                mt[0] = mt[623];
+                i = 1;
+            }
+        }
+        for _ in 0..623 {
+            mt[i] = (mt[i] ^ (mt[i - 1] ^ (mt[i - 1] >> 30)).wrapping_mul(1_566_083_941)).wrapping_sub(i as u32);
+            i += 1;
+            if i == 624 {
+                mt[0] = mt[623];
+                i = 1;
+            }
+        }
+        mt[0] = 0x8000_0000;
+        PyRandom { mt, idx: 624, gauss_next: None }
+    }
+
+    fn next(&mut self) -> u32 {
+        if self.idx >= 624 {
+            for k in 0..624 {
+                let y = (self.mt[k] & 0x8000_0000) | (self.mt[(k + 1) % 624] & 0x7fff_ffff);
+                self.mt[k] = self.mt[(k + 397) % 624] ^ (y >> 1) ^ ((y & 1).wrapping_neg() & 0x9908_b0df);
+            }
+            self.idx = 0;
+        }
+        let mut y = self.mt[self.idx];
+        self.idx += 1;
+        y ^= y >> 11;
+        y ^= (y << 7) & 0x9d2c_5680;
+        y ^= (y << 15) & 0xefc6_0000;
+        y ^ (y >> 18)
+    }
+
+    fn random(&mut self) -> f64 {
+        let (a, b) = ((self.next() >> 5) as f64, (self.next() >> 6) as f64);
+        (a * 67_108_864.0 + b) / 9_007_199_254_740_992.0
+    }
+
+    fn uniform(&mut self, a: f64, b: f64) -> f64 {
+        a + (b - a) * self.random()
+    }
+
+    fn gauss(&mut self, mu: f64, sigma: f64) -> f64 {
+        let z = self.gauss_next.take().unwrap_or_else(|| {
+            let x = self.random() * std::f64::consts::TAU;
+            let g = (-2.0 * (1.0 - self.random()).ln()).sqrt();
+            self.gauss_next = Some(x.sin() * g);
+            x.cos() * g
+        });
+        mu + z * sigma
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        let bits = usize::BITS - n.leading_zeros();
+        loop {
+            let r = (self.next() >> (32 - bits)) as usize;
+            if r < n {
+                return r;
+            }
+        }
+    }
+
+    fn randint(&mut self, a: i64, b: i64) -> i64 {
+        a + self.below((b - a + 1) as usize) as i64
+    }
 }

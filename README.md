@@ -5,7 +5,7 @@ command-driven market monitor — running entirely on your machine as a single
 Rust binary with the web client built in.
 
 > Educational project. Not affiliated with, endorsed by, or connected to Bloomberg L.P.
-> Prices come from free public feeds by default; a fully offline simulation is available.
+> Every price comes from a free public feed. Nothing is simulated.
 
 ![look](https://img.shields.io/badge/rust-stable-ff9f1a)
 
@@ -21,18 +21,13 @@ Then open **http://localhost:8337** — press any key to skip the boot sequence.
 
 ```sh
 PORT=9000 ./run.sh              # different port
-BLOOM_DATA=auto ./run.sh        # add the simulated scaffold (fake news wire, sim fallbacks)
-BLOOM_DATA=sim ./run.sh         # fully offline simulation
 ./run.sh --open                 # also open the browser
 SEC_USER_AGENT="Your Name you@example.com" ./run.sh   # recommended — SEC rejects/limits requests without a real contact
 ```
 
-> **Real data only (default).** The terminal now runs in live-only mode: every price on
-> screen comes from a real feed (CNBC / Nasdaq / Coinbase / Frankfurter / Treasury.gov),
-> prices hold at their last real print between polls instead of random-walking, tickers
-> without a real feed (a few commodities, preferreds) show no quote at all, and the
-> simulated news wire and economic calendar are switched off. Set `BLOOM_DATA=auto` if
-> you want the simulated scaffold back for offline exploration.
+> **Real data only.** Every price on screen comes from a real feed (CNBC / Nasdaq /
+> Coinbase / Frankfurter / Treasury.gov) and holds at its last real print between polls.
+> Instruments no feed covers (a few commodities, preferreds) show no quote at all.
 
 > **Scan pace.** Nasdaq refuses bulk downloads that come too fast, so the first `ALPHA`/`QULL`
 > scan runs at about two stocks a second (roughly 35 minutes for NASDAQ), and pauses and resumes by
@@ -47,7 +42,7 @@ SEC_USER_AGENT="Your Name you@example.com" ./run.sh   # recommended — SEC reje
 - **1–4 panel workspace** — commands open in the active (amber-outlined) panel; click any panel to focus
 - **Live ticker tape** at the bottom (click a symbol to load it) and world clocks (NY/LDN/ZRH/TYO)
 - **Flashing green/red quotes** driven by a 1-second Server-Sent-Events feed
-- **Simulated news wire** with per-asset-class headlines, article bodies, and live breaking stories
+- **Real news wire** from live RSS feeds (CNBC, Google News)
 
 ## Functions
 
@@ -71,7 +66,7 @@ SEC_USER_AGENT="Your Name you@example.com" ./run.sh   # recommended — SEC reje
 | `SECT`| Sector board — any sector or asset class, live     | `SECT COMMODITY`, `SECT Preferred Stock`, `SECT ETF` |
 | `COR` | Correlation matrix + beta vs SPX (1M–1Y)           | `COR AAPL MSFT NVDA`                         |
 | `OMON`| Option monitor — Black-Scholes chain, greeks, smile| `OMON AAPL US Equity`                        |
-| `ECO` | Economic calendar — releases move the sim market   | `ECO`                                        |
+| `ECO` | Economic calendar and latest prints — FRED and FOMC data | `ECO`                              |
 | `GC`  | US Treasury yield curve — animated history         | `GC`                                         |
 | `BOND`| Bond market — treasuries, corporates, munis        | `BOND GOVT` (F2/F3/F6)                       |
 | `YAS` | Yield & spread — duration, DV01, convexity, cashflows | `YAS T 4.0 08/34 Govt`                    |
@@ -93,7 +88,7 @@ Extras: type any printable key to jump to the command line, `Enter` is `<GO>` fr
 unmapped FX crosses like `CADJPY` are synthesized on the fly, panels can be 🔗 linked so
 activating a security syncs every linked function, double-click a panel header to maximize it,
 workspaces save/recall to nine slots (`SCEN 3` / `RCL 3`), the status bar shows the live NYSE
-session with the sim tape breathing with it, alerts chime, most tables export CSV and charts
+session, alerts chime, most tables export CSV and charts
 export CSV **and PNG**, GP gained LOG scale plus Stochastic/ATR/VWAP studies, and phosphor
 themes P1/P3/P4 (green/amber/white) sit next to the clocks. Under ~900px wide the panels
 stack vertically for tablet use.
@@ -111,16 +106,11 @@ Quotes are **real** from free public endpoints (no API keys), polled every ~25 s
 | **Treasury.gov** | official daily yield-curve CSV (real rates history) |
 | **Yahoo Finance** | opportunistic extra anchor (often rate-limited; terminal doesn't depend on it) |
 
-In the default live-only mode, instruments without a real feed (wheat/corn, Novo
-Nordisk, UK/JP 10Y gilts, preferred stock) show no quote at all, chart ranges with
-no real history show "NO DATA", and the simulated news wire / economic calendar
-are disabled — the status bar reads **REAL DATA ONLY — NO SIMULATED PRICES**.
-Run `BLOOM_DATA=auto` for the older behavior: every instrument quoted via the
-deterministic sim scaffold, simulated news wire, and simulated 1D/5D intraday
-paths (each panel still tags its feed).
+Instruments without a real feed show no quote at all, and chart ranges with no real
+history show "NO DATA".
 
-Every provider degrades independently — a failure just leaves that symbol on the
-simulated path and backs off. Force modes with `BLOOM_DATA=auto|live|sim`.
+Every provider degrades independently: a failure leaves that symbol at its last real
+price and backs off.
 
 **Bonds** (`rust/src/bonds.rs`) are derived instruments: each quote re-derives the
 yield from its curve leg (plus credit spread) and runs standard semiannual bond
@@ -140,12 +130,11 @@ sector or asset class.
 ./tests/run.sh        # cargo test + node client tests
 ```
 
-Covers bond and option math, quote handling, live-only honesty, FX crosses, filing parsers,
+Covers bond and option math, quote handling, no price without a real quote, FX crosses, filing parsers,
 alerts, the event stream, request checks, and the scanner and its backtests against stored
 answers. No network needed.
 
-The server is in `rust/src/`: `live.rs` (feeds and history), `market.rs` (quotes and the
-sim engine), `alpha.rs` (scanner), `filings.rs` (SEC and House filings), `news.rs` and
+The server is in `rust/src/`: `live.rs` (feeds and history), `market.rs` (quotes), `alpha.rs` (scanner), `filings.rs` (SEC and House filings) and
 `server.rs` (HTTP and event stream).
 
 ## API
@@ -164,20 +153,18 @@ sim engine), `alpha.rs` (scanner), `filings.rs` (SEC and House filings), `news.r
 | `GET /api/wirp` | central-bank meeting odds off the front curve |
 | `GET /api/fund?symbol=` | as-filed SEC fundamentals — annuals, quarters, sector comps |
 | `GET /api/stats` | server counters — ticks, requests, poll hits, caches |
-| `GET /api/eco` | economic calendar + vol-burst flag |
 | `GET /api/options?symbol=` | Black-Scholes option chain + greeks |
 | `GET /api/alerts` · `/add` · `/remove` · `/clear` | price alerts |
 | `GET /api/prefs?key=` · `POST /api/prefs` | server-side client state store |
 | `GET /api/status` | feed health |
-| `GET /api/stream?symbols=A,B` | SSE ticks + breaking news + fired alerts |
+| `GET /api/stream?symbols=A,B` | SSE ticks + fired alerts |
 
 ## Notes & limits
 
 - Watchlists and portfolio positions persist in `localStorage` and are mirrored to
   `data/prefs.json` so they survive across browsers; alerts live server-side.
-- DES fundamentals (market cap, P/E, dividend yield) come from CNBC where available;
-  other descriptive fields are plausible placeholders.
-- Options (OMON), the news wire, and the economic calendar are simulations; option
-  pricing is educational Black-Scholes with heuristic vols, not market quotes.
+- DES fundamentals (market cap, P/E, dividend yield) come from CNBC where available.
+- Options (OMON) are a model: educational Black-Scholes prices with volatility estimated
+  from real price history, not market quotes.
 - Public endpoints are rate-limited; the terminal paces itself and degrades silently.
 - Nothing here is investment advice; it is a UI/engineering homage.

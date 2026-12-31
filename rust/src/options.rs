@@ -56,11 +56,10 @@ fn strike_step(px: f64) -> f64 {
 }
 
 /// 7/14/30/60/90-day expiries, 11 strikes, anchored to realized vol if known.
-pub fn chain(sym: &str, vol: f64, spot: f64, vol_mult: f64, realized: Option<f64>) -> Value {
+pub fn chain(sym: &str, vol: f64, spot: f64, realized: Option<f64>) -> Value {
     let r = 0.042;
-    let mult = vol_mult.max(0.2);
     let realized = realized.filter(|v| *v != 0.0);
-    let base = realized.map_or(vol * 1.15, |v| v * 1.10) * mult;
+    let base = realized.map_or(vol * 1.15, |v| v * 1.10);
     let basis = if realized.is_some() { "REALIZED 3M" } else { "MODEL" };
     let step = strike_step(spot);
     let mut atm = (spot / step).round_ties_even() * step;
@@ -89,6 +88,6 @@ pub fn chain(sym: &str, vol: f64, spot: f64, vol_mult: f64, realized: Option<f64
             json!({"days": days, "rows": ladder})
         })
         .collect();
-    json!({"symbol": sym, "spot": spot, "rate": r, "base_vol": rd(base * 100.0, 1), "vol_mult": rd(vol_mult, 2),
-           "vol_basis": format!("{basis}{}", if mult > 1.05 { " · BURST" } else { "" }), "expiries": expiries})
+    json!({"symbol": sym, "spot": spot, "rate": r, "base_vol": rd(base * 100.0, 1),
+           "vol_basis": basis, "expiries": expiries})
 }

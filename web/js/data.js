@@ -167,10 +167,6 @@ export async function getStats() {
   return api('/api/stats');
 }
 
-export async function getEco() {
-  return api('/api/eco');
-}
-
 export async function getOptions(symbol) {
   return api('/api/options?symbol=' + encodeURIComponent(symbol));
 }

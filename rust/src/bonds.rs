@@ -16,10 +16,10 @@ pub struct Meta {
 impl Meta {
     pub fn from_row(r: &Value) -> Meta {
         Meta {
-            coupon: r[16].as_f64().unwrap_or(0.0),
-            maturity: r[17].as_str().and_then(iso).unwrap_or_default(),
-            curve: r[18].as_str().unwrap_or("").into(),
-            spread_bp: r[19].as_f64().unwrap_or(0.0),
+            coupon: r[13].as_f64().unwrap_or(0.0),
+            maturity: r[14].as_str().and_then(iso).unwrap_or_default(),
+            curve: r[15].as_str().unwrap_or("").into(),
+            spread_bp: r[16].as_f64().unwrap_or(0.0),
         }
     }
 }
@@ -90,38 +90,35 @@ struct Calc {
 
 impl Market {
     /// The curve leg is a rate, never a bond, so this cannot recurse. A leg
-    /// without a real quote is unusable in live-only mode.
-    fn compute(&self, sym: &str) -> Calc {
+    /// without a real quote means no price.
+    fn compute(&self, sym: &str) -> Option<Calc> {
         let b = &self.bonds[sym];
-        let leg = self.uni.get(&b.curve).filter(|i| !self.live_only || i.is_real());
-        let y = leg.map_or(4.0, |i| i.px) + b.spread_bp / 100.0;
+        let leg = self.uni.get(&b.curve).filter(|i| i.is_real())?;
+        let y = leg.px + b.spread_bp / 100.0;
         let sched = schedule(b.maturity, today());
         let p = price(y / 100.0, b.coupon, &sched, today());
         let mod_dur = p.mac / (1.0 + y / 200.0);
-        Calc { y, p, mod_dur, dv01: p.dirty * mod_dur * 0.0001, sched, source: leg.map_or("sim", |i| i.source) }
+        Some(Calc { y, p, mod_dur, dv01: p.dirty * mod_dur * 0.0001, sched, source: leg.source })
     }
 
     pub fn bond_quote(&mut self, sym: &str, desc: bool) -> Option<Value> {
-        let c = self.compute(sym);
+        let c = self.compute(sym)?;
         let b = &self.bonds[sym];
         // previous close / open / extremes come from the leg's own, so the
         // bond's change is the curve's real change; price moves against yield
         let at = |y: f64| rd(price((y + b.spread_bp / 100.0) / 100.0, b.coupon, &c.sched, today()).clean, 2);
         let px = rd(c.p.clean, 2);
-        let leg = self.uni.get(&b.curve).filter(|i| !self.live_only || i.is_real());
-        let (prev, open, high, low, y_prev) = leg.map_or((px, px, px, px, c.y), |i| {
-            (at(i.prev_close), at(i.open), at(i.low).max(px), at(i.high).min(px), i.prev_close + b.spread_bp / 100.0)
-        });
-        let sim = |x: f64| if self.live_only { None } else { Some(rd(x, 2)) };
+        let i = &self.uni[&b.curve];
+        let (prev, open, high, low) = (at(i.prev_close), at(i.open), at(i.low).max(px), at(i.high).min(px));
+        let y_prev = i.prev_close + b.spread_bp / 100.0;
         let chg = px - prev;
         let ins = &self.uni[sym];
         let mut q = json!({
             "symbol": sym, "name": ins.name, "kind": "bond", "sector": ins.sector, "exch": ins.exch,
             "ccy": "USD", "dec": 2, "unit": "", "region": "",
             "px": px, "chg": rd(chg, 3), "pct": if prev != 0.0 { rd(chg / prev * 100.0, 3) } else { 0.0 },
-            "open": open, "high": high, "low": low, "prev_close": prev, "volume": 0, "vwap": sim(px),
-            "yhigh": sim(px * 1.02), "ylow": sim(px * 0.98), "bid": sim(px - 0.06), "ask": sim(px + 0.06),
-            "bs": 0, "as_": 0, "cap": 0, "shares": 0, "eps": 0, "pe": null, "dy": null,
+            "open": open, "high": high, "low": low, "prev_close": prev, "volume": 0, "yhigh": null, "ylow": null,
+            "cap": 0, "shares": 0, "pe": null, "dy": null,
             "source": c.source, "ts": now() as i64,
             "coupon": b.coupon, "maturity": b.maturity.to_string(), "freq": 2, "yld": rd(c.y, 3),
             "yld_chg_bp": rd((c.y - y_prev) * 100.0, 1), "spread_bp": b.spread_bp, "curve": b.curve,
@@ -146,7 +143,7 @@ impl Market {
 pub fn analysis(sym: &str) -> Option<Value> {
     let m = market();
     let b = m.bonds.get(sym)?;
-    let c = m.compute(sym);
+    let c = m.compute(sym)?;
     let cash: Vec<Value> = flows(b.coupon, &c.sched, today())
         .into_iter()
         .zip(&c.sched)

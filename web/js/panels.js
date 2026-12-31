@@ -296,16 +296,6 @@ export function dispatchTick(quotes) {
   }
 }
 
-export function dispatchNews(item) {
-  for (const p of slots) {
-    if (p && p.handle && p.handle.onNews) {
-      try { p.handle.onNews(item); } catch (e) { console.error(e); }
-    }
-  }
-}
-
-export function panelCount() { return slots.filter(Boolean).length; }
-
 /* ---------------- maximize one panel (double-click header) ---------------- */
 let maximized = null;
 

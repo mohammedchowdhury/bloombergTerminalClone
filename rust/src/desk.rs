@@ -4,7 +4,7 @@ use crate::bonds;
 use crate::live;
 use crate::market::{market, Market};
 use crate::util::*;
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 use std::sync::{LazyLock, Mutex};
 
 /// When the coupon is above market, refinancing shortens the effective life:
@@ -24,10 +24,9 @@ pub fn mbs_from(m: &mut Market) -> Value {
     let curve = "USGG10YR Index";
     let base = match m.px(curve) {
         Some(px) => px,
-        None if m.live_only => {
+        None => {
             return json!({"rows": [], "curve": curve, "curve_px": null, "note": "10Y TREASURY QUOTE UNAVAILABLE"})
         }
-        None => 4.0,
     };
     let ladder: Vec<Value> = (0..10)
         .map(|i| {
@@ -79,10 +78,9 @@ pub fn wirp() -> Value {
 }
 
 pub fn wirp_from(m: &mut Market) -> Value {
-    let live_only = m.live_only;
     let (sofr, u3, u2) = (m.px("SOFR Index"), m.px("USGG3M Index"), m.px("USGG2YR Index"));
     let t0 = today();
-    if live_only && (sofr.is_none() || u3.is_none()) {
+    let (Some(sofr), Some(u3)) = (sofr, u3) else {
         let dates: Vec<Value> = fed_meetings()
             .iter()
             .map(|d| {
@@ -90,11 +88,9 @@ pub fn wirp_from(m: &mut Market) -> Value {
                        "p_hold": null, "p_cut25": null, "p_hike": null, "cum_cuts": null})
             })
             .collect();
-        return json!({"current": sofr, "u3": u3, "u2": u2, "live_only": true, "meetings": dates,
+        return json!({"current": sofr, "u3": u3, "u2": u2, "meetings": dates,
                       "note": "odds unavailable — waiting for the SOFR fixing and the 3M bill"});
-    }
-    let sofr = sofr.unwrap_or(4.30);
-    let u3 = u3.unwrap_or(sofr);
+    };
     let mut out: Vec<(i64, Value)> = Vec::new();
     let (mut prev_cut, mut prev_hike) = (0.0, 0.0);
     for d in fed_meetings() {
@@ -113,24 +109,8 @@ pub fn wirp_from(m: &mut Market) -> Value {
         ));
         (prev_cut, prev_hike) = (cut, hike);
     }
-    if !live_only {
-        // simulated ECB / BOJ rows, seeded per day
-        let mut rng = PyRandom::new(t0.num_days_from_ce() as u64);
-        for (bank, rate, days) in [("ECB", 2.15, [21, 49]), ("BOJ", 0.75, [35, 70])] {
-            for (i, n) in days.into_iter().enumerate() {
-                let cut = *rng.choice(&[0.0, 0.0, 0.25]);
-                let p = if cut > 0.0 { 0.6 } else { 0.12 };
-                out.push((
-                    n,
-                    json!({"date": add_days(t0, n).to_string(), "days": n, "bank": bank, "implied": rd(rate - cut, 3),
-                           "p_hold": rd(1.0 - p, 2), "p_cut25": p, "p_hike": 0.0, "cum_cuts": rd(cut * (i + 1) as f64, 2)}),
-                ));
-            }
-        }
-    }
     out.sort_by_key(|r| r.0);
-    let tail = if live_only { "; FED only in live-only mode" } else { "; ECB/BOJ simulated" };
-    json!({"current": rd(sofr, 3), "u3": rd(u3, 3), "u2": u2.map(|x| rd(x, 3)), "live_only": live_only,
-           "note": format!("FED odds derived from SOFR vs 3M bill{tail}"),
+    json!({"current": rd(sofr, 3), "u3": rd(u3, 3), "u2": u2.map(|x| rd(x, 3)),
+           "note": "FED odds derived from SOFR vs 3M bill",
            "meetings": out.into_iter().map(|r| r.1).collect::<Vec<_>>()})
 }

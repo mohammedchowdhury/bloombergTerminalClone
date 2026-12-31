@@ -71,8 +71,8 @@ PATH="$PATH:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"   # Finder starts
 command -v cargo >/dev/null || { echo "Rust is not installed: see https://rustup.rs"; exit 1; }
 cargo build --release --manifest-path rust/Cargo.toml || exit 1
 
-echo "Starting terminal on http://localhost:$PORT  (data mode: ${BLOOM_DATA:-live})"
-PORT="$PORT" BLOOM_DATA="${BLOOM_DATA:-live}" nohup "$CARGO_TARGET_DIR/release/bloomterm" >>"$LOG" 2>&1 </dev/null &
+echo "Starting terminal on http://localhost:$PORT"
+PORT="$PORT" nohup "$CARGO_TARGET_DIR/release/bloomterm" >>"$LOG" 2>&1 </dev/null &
 echo $! > "$PIDFILE"
 PID="$(cat "$PIDFILE")"
 

@@ -3,7 +3,7 @@
 //! curve, NY Fed fixings, RSS headlines and the SEC company list. Each source
 //! fails on its own and backs off.
 
-use crate::market::{market, Bar, Market, Mode, T};
+use crate::market::{market, Bar, Market, T};
 use crate::util::*;
 use chrono::{DateTime, Datelike, NaiveDate, Timelike};
 use indexmap::IndexMap;
@@ -103,7 +103,6 @@ pub fn fetch_cnbc(syms: &[String]) -> HashMap<String, Quote> {
 impl Market {
     /// Push one real quote into an instrument.
     pub fn apply_quote(&mut self, sym: &str, q: &Quote) {
-        let live_only = self.live_only;
         let Some(ins) = self.uni.get_mut(sym) else { return };
         let r = |x: f64| rd(x, ins.dec);
         let some = |x: Option<f64>| x.filter(|v| *v != 0.0);
@@ -112,7 +111,7 @@ impl Market {
         }
         (ins.pe, ins.cap, ins.div) = (q.pe, q.cap, q.div);
         let first = !ins.is_real();
-        let px = if first || live_only { r(q.last) } else { r(ins.px + (q.last - ins.px) * 0.85) };
+        let px = r(q.last);
         let prev = some(q.prev).map(r);
         // the feed's previous close moved: a new day started
         let rolled = prev.is_some_and(|p| ins.prev_close != 0.0 && p != ins.prev_close);
@@ -123,11 +122,10 @@ impl Market {
         );
         let vol = some(q.vol).map(|v| v as i64);
         if first {
-            // fields the feed omits start from the real print, never from the
-            // simulated placeholder session
+            // fields the feed omits start from the real print, never from
+            // an unpriced instrument's zeros
             ins.prev_close = prev.unwrap_or(px);
             ins.volume = vol.unwrap_or(0);
-            ins.vwap = r((high + low + 2.0 * px) / 4.0);
             (ins.open, ins.high, ins.low) = (open, high, low);
         } else if rolled {
             ins.prev_close = prev.unwrap_or(px);
@@ -180,9 +178,6 @@ pub fn poll() -> usize {
     static BACKOFF: LazyLock<Mutex<HashMap<String, f64>>> = LazyLock::new(Default::default);
     let todo: Vec<(String, String)> = {
         let (m, b) = (market(), lock(&BACKOFF));
-        if m.mode == Mode::Sim {
-            return 0;
-        }
         let ready = |s: &str| m.uni.contains_key(s) && b.get(s).is_none_or(|t| *t <= now());
         m.cnbc.iter().filter(|(s, _)| ready(s)).map(|(a, b)| (a.clone(), b.clone())).collect()
     };

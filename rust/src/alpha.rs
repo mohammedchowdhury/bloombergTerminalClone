@@ -159,7 +159,7 @@ pub fn hover_bars(sym: &str) -> Value {
     let sym = sym.to_uppercase();
     let path = cache_path(&sym);
     let mut bars = read_bars(&path, BAR_TTL).unwrap_or_default();
-    if bars.is_empty() && fetchable(&sym) && crate::market::mode() != crate::market::Mode::Sim {
+    if bars.is_empty() && fetchable(&sym) {
         let mut miss = lock(&MISS); // held across the fetch
         if miss.get(&sym).is_none_or(|t| *t <= now()) {
             bars = bars_for(&sym);

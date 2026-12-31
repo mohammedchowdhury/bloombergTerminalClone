@@ -2,8 +2,8 @@
 // ticker tape, status bar, default screens.
 import { $, $$, esc, fmtPx, fmtChg, fmtPct, chgCls, shortName, chime, flashEl, el, scanLabel } from './util.js';
 import { getQuotes, getStatus, getMovers, store } from './data.js';
-import { onTick, onNews, onStatus, onAlert } from './feed.js';
-import { initPanels, registerApps, slots, layout, setActive, addWatch, dispatchTick, dispatchNews, loadScene, setRestoring, activePanel } from './panels.js';
+import { onTick, onStatus, onAlert } from './feed.js';
+import { initPanels, registerApps, slots, layout, setActive, addWatch, dispatchTick, loadScene, setRestoring, activePanel } from './panels.js';
 import { APPS } from './apps.js';
 import { initCommands, execute, commandState } from './commands.js';
 import { initHoverCard } from './hovercard.js';
@@ -153,14 +153,9 @@ function wireStatus() {
   const poll = async () => {
     try {
       const st = await getStatus();
-      feed.textContent = `FEED ${st.mode.toUpperCase()} · LIVE ${st.live} / SIM ${st.sim}`;
+      feed.textContent = `LIVE PRICES ${st.live} OF ${st.instruments}`;
       paintScan(st.scan);
       $('#st-user').textContent = `USER OPERATOR · DESK 1`;
-      if (st.live_only) {
-        const note = document.getElementById('st-note');
-        note.textContent = 'REAL DATA ONLY — NO SIMULATED PRICES';
-        note.className = 'up';
-      }
       return st;
     } catch { feed.textContent = 'FEED UNREACHABLE'; return null; }
   };
@@ -344,7 +339,6 @@ setTimeout(() => setRestoring(false), 2500);
 setActive(slots[1]);
 
 onTick(qs => { dispatchTick(qs); tapeTick(qs); });
-onNews(item => dispatchNews(item));
 onAlert(a => {
   chime();
   const sym = typeof a.symbol === 'string' ? a.symbol : '?';

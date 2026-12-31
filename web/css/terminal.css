@@ -48,7 +48,6 @@ body {
 .amber { color: var(--amber); }
 .cy { color: var(--cyan); cursor: pointer; }
 .cy:hover { color: #fff; text-decoration: underline; }
-.mag { color: var(--mag); }
 
 /* ---------- boot screen ---------- */
 #boot {

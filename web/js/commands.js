@@ -257,6 +257,4 @@ export function initCommands() {
   });
 }
 
-export function historyList() { return hist; }
-export function cmdInput() { return input; }
 export function commandState() { return state; }

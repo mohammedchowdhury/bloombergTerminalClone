@@ -1,4 +1,4 @@
-//! Market state: the instrument universe, the simulated tape, quotes, symbol
+//! Market state: the instrument universe, quotes, symbol
 //! resolution and chart history. Live prices are pushed in by `live`.
 
 use crate::util::*;
@@ -6,34 +6,9 @@ use crate::{bonds, live, prefs};
 use indexmap::IndexMap;
 use regex::Regex;
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Mode {
-    /// Real data only: nothing simulated is ever shown.
-    Live,
-    /// Live where a feed answers, simulated elsewhere.
-    Auto,
-    Sim,
-}
-
-impl Mode {
-    pub fn name(self) -> &'static str {
-        match self {
-            Mode::Live => "live",
-            Mode::Auto => "auto",
-            Mode::Sim => "sim",
-        }
-    }
-}
-
-pub static MODE: OnceLock<Mode> = OnceLock::new();
-
-pub fn mode() -> Mode {
-    *MODE.get_or_init(|| Mode::Live)
-}
-
-static MARKET: LazyLock<Mutex<Market>> = LazyLock::new(|| Mutex::new(Market::new(mode())));
+static MARKET: LazyLock<Mutex<Market>> = LazyLock::new(|| Mutex::new(Market::new()));
 
 pub fn market() -> MutexGuard<'static, Market> {
     lock(&MARKET)
@@ -88,13 +63,10 @@ pub struct Instrument {
     pub sector: String,
     pub exch: String,
     pub ccy: String,
-    pub base: f64,
     pub vol: f64,
     pub dec: usize,
     pub yf: Option<String>,
-    pub avg_vol: f64,
     pub shares: f64,
-    pub eps: f64,
     pub blurb: String,
     pub region: String,
     pub unit: String,
@@ -104,10 +76,8 @@ pub struct Instrument {
     pub low: f64,
     pub prev_close: f64,
     pub volume: i64,
-    pub vwap: f64,
     pub ts: f64,
     pub source: &'static str,
-    mu: f64,
     pub pe: Option<f64>,
     pub cap: Option<f64>,
     pub div: Option<f64>,
@@ -122,56 +92,40 @@ pub struct Spec {
     pub sector: String,
     pub exch: String,
     pub ccy: String,
-    pub base: f64,
     pub vol: f64,
     pub dec: usize,
     pub yf: Option<String>,
-    pub avg_vol: f64,
     pub shares: f64,
-    pub eps: f64,
     pub blurb: String,
     pub region: String,
     pub unit: String,
 }
 
 impl Instrument {
-    /// Placeholder session seeded by symbol, replaced by the first real quote.
+    /// Unpriced until the first real quote arrives.
     pub fn new(s: Spec) -> Instrument {
-        let mut rng = PyRandom::named(&s.symbol);
-        let d = s.dec;
-        let prev_close = rd(s.base * (1.0 + rng.uniform(-0.018, 0.018)), d);
-        let open = rd(prev_close * (1.0 + rng.uniform(-0.005, 0.005)), d);
-        let px = rd(open * (1.0 + rng.uniform(-0.004, 0.004)), d);
-        let high = rd(px.max(open).max(prev_close) * (1.0 + rng.uniform(0.0, 0.004)), d);
-        let low = rd(px.min(open).min(prev_close) * (1.0 - rng.uniform(0.0, 0.004)), d);
-        let volume = if s.avg_vol > 0.0 { (s.avg_vol * session_fraction() * rng.uniform(0.7, 1.1)) as i64 } else { 0 };
         Instrument {
-            vwap: rd((high + low + 2.0 * px) / 4.0, d),
-            mu: rng.uniform(-0.15, 0.20),
             symbol: s.symbol,
             name: s.name,
             kind: s.kind,
             sector: s.sector,
             exch: s.exch,
             ccy: s.ccy,
-            base: s.base,
             vol: s.vol,
-            dec: d,
+            dec: s.dec,
             yf: s.yf,
-            avg_vol: s.avg_vol,
             shares: s.shares,
-            eps: s.eps,
             blurb: s.blurb,
             region: s.region,
             unit: s.unit,
-            px,
-            open,
-            high,
-            low,
-            prev_close,
-            volume,
-            ts: now(),
-            source: "sim",
+            px: 0.0,
+            open: 0.0,
+            high: 0.0,
+            low: 0.0,
+            prev_close: 0.0,
+            volume: 0,
+            ts: 0.0,
+            source: "none",
             pe: None,
             cap: None,
             div: None,
@@ -180,7 +134,7 @@ impl Instrument {
     }
 
     pub fn is_real(&self) -> bool {
-        self.source != "sim"
+        self.source != "none"
     }
 
     /// Value of one unit of the pair's foreign currency in USD.
@@ -194,24 +148,6 @@ impl Instrument {
         } else {
             None
         }
-    }
-}
-
-pub fn session_fraction() -> f64 {
-    use chrono::Timelike;
-    let t = et_now();
-    if weekend(t.date_naive()) {
-        return 1.0;
-    }
-    let mins = (t.hour() * 60 + t.minute()) as f64 - 570.0;
-    (mins / 390.0).clamp(0.02, 1.0)
-}
-
-fn session_mult() -> f64 {
-    match session_label().0 {
-        "OPEN" => 1.0,
-        "PRE-MKT" | "AFTER-HRS" => 0.6,
-        _ => 0.3,
     }
 }
 
@@ -234,56 +170,20 @@ fn session_label() -> (&'static str, u32) {
 
 pub fn session_info() -> Value {
     let (label, m) = session_label();
-    json!({"session": label, "mins_to_next": m, "mult": session_mult()})
-}
-
-/// Epoch of the most recent NY 09:30 open, skipping weekends.
-pub fn last_session_open() -> i64 {
-    let mut d = et_now().date_naive();
-    while weekend(d) {
-        d = add_days(d, -1);
-    }
-    if (now() as i64) < et_epoch(d, 9, 30) {
-        d = prev_weekday(d);
-    }
-    et_epoch(d, 9, 30)
-}
-
-fn prev_weekday(mut d: chrono::NaiveDate) -> chrono::NaiveDate {
-    d = add_days(d, -1);
-    while weekend(d) {
-        d = add_days(d, -1);
-    }
-    d
-}
-
-fn weekday_dates(n: usize) -> Vec<String> {
-    let mut d = add_days(et_now().date_naive(), 1);
-    let mut out: Vec<String> = (0..n)
-        .map(|_| {
-            d = prev_weekday(d);
-            d.to_string()
-        })
-        .collect();
-    out.reverse();
-    out
+    json!({"session": label, "mins_to_next": m})
 }
 
 pub struct Market {
-    pub mode: Mode,
-    pub live_only: bool,
     pub uni: IndexMap<String, Instrument>,
     pub bonds: IndexMap<String, bonds::Meta>,
     pub cnbc: IndexMap<String, String>,
     by_code: HashMap<String, String>,
     discovered: IndexMap<String, String>,
     range52: HashMap<String, (f64, f64, f64)>,
-    burst: (f64, f64),
-    rng: PyRandom,
 }
 
 impl Market {
-    pub fn new(mode: Mode) -> Market {
+    pub fn new() -> Market {
         let d: Value = serde_json::from_str(include_str!("../data/universe.json")).expect("embedded universe");
         let spec = |r: &Value| {
             let s = |i: usize| r[i].as_str().unwrap_or("").to_string();
@@ -295,16 +195,13 @@ impl Market {
                 sector: s(3),
                 exch: s(4),
                 ccy: s(5),
-                base: f(6),
-                vol: f(7),
-                dec: f(8) as usize,
-                yf: r[9].as_str().map(String::from),
-                avg_vol: f(10),
-                shares: f(11),
-                eps: f(12),
-                blurb: s(13),
-                region: s(14),
-                unit: s(15),
+                vol: f(6),
+                dec: f(7) as usize,
+                yf: r[8].as_str().map(String::from),
+                shares: f(9),
+                blurb: s(10),
+                region: s(11),
+                unit: s(12),
             }
         };
         let strings = |k: &str| {
@@ -312,16 +209,12 @@ impl Market {
             o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect::<Vec<_>>()
         };
         let mut m = Market {
-            mode,
-            live_only: mode == Mode::Live,
             uni: IndexMap::new(),
             bonds: IndexMap::new(),
             cnbc: strings("cnbc").into_iter().collect(),
             by_code: strings("by_code").into_iter().collect(),
             discovered: IndexMap::new(),
             range52: HashMap::new(),
-            burst: (0.0, 1.0),
-            rng: PyRandom::clock(),
         };
         for r in rows(&d, "instruments") {
             m.add(spec(r));
@@ -343,132 +236,6 @@ impl Market {
         self.uni.values().filter(|i| i.is_real()).count()
     }
 
-    // --- simulation --------------------------------------------------------
-
-    pub fn set_burst(&mut self, mult: f64, seconds: f64) {
-        self.burst = (now() + seconds, mult.max(1.0));
-    }
-
-    pub fn burst(&self) -> f64 {
-        if now() < self.burst.0 { self.burst.1 } else { 1.0 }
-    }
-
-    /// Advance the simulated market one second. Live-only prices hold at their
-    /// last real print, so "as of" times stay honest.
-    pub fn tick(&mut self) {
-        if self.live_only {
-            return;
-        }
-        let t = now();
-        let burst = self.burst() * session_mult();
-        let fm = self.rng.gauss(0.0, 1.0);
-        let mut shocks: HashMap<String, f64> = HashMap::new();
-        for ins in self.uni.values_mut() {
-            let (wm, ws, key) = match ins.kind.as_str() {
-                "eq" => (0.45, 0.30, format!("eq:{}", ins.sector)),
-                "fx" => (0.25, 0.40, "fx".into()),
-                "crypto" => (0.25, 0.60, "crypto".into()),
-                "cmd" => (0.30, 0.40, format!("cmd:{}", cmd_group(code(&ins.symbol)))),
-                "rate" => (0.20, 0.30, "rates".into()),
-                "bond" => continue, // derived: no state of its own
-                _ => (0.2, 0.0, String::new()),
-            };
-            let shock = if ws > 0.0 { *shocks.entry(key).or_insert_with(|| self.rng.gauss(0.0, 1.0)) } else { 0.0 };
-            let own = (1.0f64 - wm * wm - ws * ws).max(0.05).sqrt();
-            let sigma = ins.vol / (252.0f64 * 6.5 * 3600.0).sqrt() * 1.25 * burst;
-            let mut px = ins.px * (sigma * (wm * fm + ws * shock + own * self.rng.gauss(0.0, 1.0))).exp();
-            if ins.kind == "rate" {
-                px += (ins.base - px) * 0.002; // yields mean-revert mildly
-            }
-            ins.px = rd(px, ins.dec);
-            ins.high = ins.high.max(ins.px);
-            ins.low = ins.low.min(ins.px);
-            if ins.avg_vol > 0.0 {
-                ins.volume += ((ins.avg_vol / 390.0 / 60.0 * self.rng.uniform(0.2, 2.4)) as i64).max(1);
-            }
-            ins.vwap = rd(ins.vwap * 0.9995 + ins.px * 0.0005, ins.dec);
-            ins.ts = t;
-        }
-    }
-
-    fn sim_daily(&self, sym: &str, n: usize) -> Vec<Bar> {
-        const DAYS: usize = 1300;
-        let ins = &self.uni[sym];
-        let daily = ins.vol / 252f64.sqrt();
-        let mut rng = PyRandom::named(&format!("hist:{sym}"));
-        let rets: Vec<f64> = (0..DAYS)
-            .map(|_| {
-                let mut r = rng.gauss(ins.mu / 252.0, daily);
-                if rng.random() < 0.012 {
-                    let sign = if rng.below(2) == 0 { -1.0 } else { 1.0 };
-                    r += sign * rng.uniform(0.03, 0.09); // earnings / event jumps
-                }
-                r
-            })
-            .collect();
-        let mut mult = vec![1.0; DAYS];
-        let mut acc = 0.0;
-        for i in (0..DAYS - 1).rev() {
-            acc += rets[i + 1];
-            mult[i] = (-acc).exp();
-        }
-        let mut rng = PyRandom::named(&format!("vol:{sym}"));
-        let mut prev: Option<f64> = None;
-        let days = weekday_dates(n);
-        days.into_iter()
-            .zip(&mult[DAYS - n..])
-            .map(|(d, m)| {
-                let c = ins.px * m;
-                let wig = c * ins.vol / 252f64.sqrt() * 0.55;
-                let start = prev.unwrap_or_else(|| c * (1.0 - rng.gauss(0.0, 0.004)));
-                let o = start * (1.0 + rng.gauss(0.0, 0.002));
-                let h = o.max(c) + rng.gauss(0.0, wig * 0.5).abs();
-                let l = o.min(c) - rng.gauss(0.0, wig * 0.5).abs();
-                let v = if ins.avg_vol > 0.0 { ins.avg_vol * rng.uniform(0.6, 1.6) } else { 1e6 * rng.uniform(0.5, 2.0) };
-                prev = Some(c);
-                Bar::day(d, rd(o, ins.dec), rd(h, ins.dec), rd(l, ins.dec), rd(c, ins.dec), v.trunc())
-            })
-            .collect()
-    }
-
-    fn sim_intraday(&self, sym: &str, minutes: usize, sessions: usize) -> Vec<Bar> {
-        let ins = &self.uni[sym];
-        let per = 390 / minutes;
-        let total = per * sessions;
-        let mut rng = PyRandom::named(&format!("intra:{sym}"));
-        let sigma = ins.vol / (252.0 * 390.0 / minutes as f64).sqrt() * 1.15;
-        let mut cum = vec![0.0];
-        for i in 0..total - 1 {
-            cum.push(cum[i] + rng.gauss(0.0, sigma));
-        }
-        let k = (ins.px.max(1e-9) / ins.open.max(1e-9)).ln() - cum[total - 1];
-        let mut opens = vec![et_date(last_session_open())];
-        while opens.len() < sessions {
-            opens.push(prev_weekday(opens[opens.len() - 1]));
-        }
-        opens.reverse();
-        let end = now();
-        let mut prev = ins.open;
-        let mut out = Vec::new();
-        for i in 0..total {
-            let ts = et_epoch(opens[i / per], 9, 30) + ((i % per) * minutes * 60) as i64;
-            if ts as f64 > end {
-                break; // never a bar from the future
-            }
-            let x = i as f64;
-            let c = ins.open * (cum[i] + k * (x / (total - 1).max(1) as f64)).exp();
-            let w = 1.0 + 1.4 * ((-x / 70.0).exp() + (-(total as f64 - x) / 70.0).exp());
-            let wig = c * sigma * 0.5;
-            let h = prev.max(c) + rng.gauss(0.0, wig).abs();
-            let l = prev.min(c) - rng.gauss(0.0, wig).abs();
-            let v = if ins.avg_vol > 0.0 { ins.avg_vol / per as f64 * rng.uniform(0.25, 1.6) * w } else { 1000.0 };
-            let d = ins.dec;
-            out.push(Bar { t: T::At(ts), o: rd(prev, d), h: rd(h, d), l: rd(l, d), c: rd(c, d), v: v.trunc() });
-            prev = c;
-        }
-        out
-    }
-
     // --- quotes ------------------------------------------------------------
 
     pub fn quote(&mut self, sym: &str) -> Option<Value> {
@@ -480,13 +247,12 @@ impl Market {
     }
 
     pub fn quote_with(&mut self, sym: &str, desc: bool) -> Option<Value> {
-        let live_only = self.live_only;
         let ins = self.uni.get(sym)?;
         if ins.kind == "bond" {
             // an unpriced curve leg means no price, not an invented one
-            return self.bond_quote(sym, desc).filter(|q| !live_only || gs(q, "source") != "sim");
+            return self.bond_quote(sym, desc);
         }
-        if live_only && !ins.is_real() {
+        if !ins.is_real() {
             return None;
         }
         let (yh, yl) = match self.range52.get(sym) {
@@ -497,25 +263,16 @@ impl Market {
         let per = |x: f64| if ins.px != 0.0 { Some(rd(x / ins.px * 100.0, 2)) } else { None };
         let dy = match ins.div {
             Some(d) if d != 0.0 => per(d),
-            _ if !live_only && ins.eps > 0.0 => per(ins.eps * 0.45),
             _ => None,
         };
-        // no free feed carries a VWAP, a bid/ask or sizes: live-only shows none
-        let spread = (2.0 * 10f64.powi(-(ins.dec as i32))).max(ins.px * if ins.kind == "fx" { 0.00012 } else { 0.0004 });
-        let sim = |x: f64| if live_only { None } else { Some(rd(x, ins.dec)) };
-        let (hi, unit) = if ins.kind == "eq" { (40, 100) } else { (9, 1_000_000) };
-        let mut size = || if live_only { 0 } else { self.rng.randint(1, hi) * unit };
         let mut q = json!({
             "symbol": ins.symbol, "name": ins.name, "kind": ins.kind, "sector": ins.sector,
             "exch": ins.exch, "ccy": ins.ccy, "dec": ins.dec, "unit": ins.unit, "region": ins.region,
             "px": ins.px, "chg": rd(chg, ins.dec + 2),
             "pct": if ins.prev_close != 0.0 { rd(chg / ins.prev_close * 100.0, 3) } else { 0.0 },
             "open": ins.open, "high": ins.high, "low": ins.low, "prev_close": ins.prev_close,
-            "volume": ins.volume, "vwap": sim(ins.vwap), "yhigh": yh, "ylow": yl, "ext": ins.ext,
-            "bid": sim(ins.px - spread / 2.0), "ask": sim(ins.px + spread / 2.0),
-            "bs": size(), "as_": size(),
+            "volume": ins.volume, "yhigh": yh, "ylow": yl, "ext": ins.ext,
             "cap": ri(ins.cap.filter(|c| *c != 0.0).unwrap_or(ins.px * ins.shares)), "shares": ins.shares,
-            "eps": if live_only { None } else { Some(ins.eps) },
             "pe": ins.pe.filter(|p| *p != 0.0), "dy": dy, "source": ins.source, "ts": ins.ts as i64,
         });
         if desc {
@@ -559,10 +316,8 @@ impl Market {
         let get = |l: &Option<String>| l.as_ref().map(|s| &self.uni[s]);
         let (la, lb) = (get(&ia), get(&ib));
         let usd = |i: Option<&Instrument>| i.map_or(Some(1.0), |i| i.usd(i.px));
-        let px = usd(la)? / usd(lb)?;
-        if self.live_only && ![la, lb].iter().flatten().all(|i| i.is_real()) {
-            return None;
-        }
+        usd(la)?; // an unpriced leg means no cross
+        usd(lb)?;
         let vol = [la, lb].iter().flatten().map(|i| i.vol).fold(0.0, f64::max) * 0.9;
         let dec = if b == "JPY" { 2 } else { 4 };
         self.add(Spec {
@@ -572,7 +327,6 @@ impl Market {
             sector: "Currency".into(),
             exch: "FX".into(),
             ccy: b.into(),
-            base: rd(px, dec),
             vol,
             dec,
             yf: Some(format!("{a}{b}=X")),
@@ -614,7 +368,6 @@ impl Market {
         ins.px = px;
         ins.high = ins.high.max(px);
         ins.low = ins.low.min(px);
-        ins.vwap = px;
         ins.source = "calc";
         ins.ts = now();
         true
@@ -630,7 +383,7 @@ impl Market {
 
     // --- discovery -----------------------------------------------------------
 
-    fn add_discovered(&mut self, t: &str, name: &str, px: f64, avg_vol: f64, feed: &str) -> &mut Instrument {
+    fn add_discovered(&mut self, t: &str, name: &str, feed: &str) -> &mut Instrument {
         let sym = format!("{t} US Equity");
         self.discovered.insert(sym.clone(), name.into());
         self.cnbc.insert(sym.clone(), feed.into()); // keep it on every live poll
@@ -641,11 +394,9 @@ impl Market {
             sector: "Equity".into(),
             exch: "CNBC".into(),
             ccy: "USD".into(),
-            base: px,
             vol: 0.45,
             dec: 2,
             yf: Some(t.into()),
-            avg_vol,
             blurb: "Discovered symbol via live feed.".into(),
             ..Default::default()
         })
@@ -660,10 +411,8 @@ impl Market {
                 continue;
             }
             let name = e.as_str().or(e["name"].as_str()).filter(|n| !n.is_empty()).unwrap_or(t);
-            let px = if e["px"].is_null() { Some(1.0) } else { num(&e["px"]) };
-            let Some(px) = px.filter(|p| *p > 0.0) else { continue };
             let feed = Some(gs(e, "feed")).filter(|f| is_ticker(f)).unwrap_or(t);
-            self.add_discovered(t, &head(name, 64), px, 500_000.0, feed);
+            self.add_discovered(t, &head(name, 64), feed);
         }
         self.discovered.len()
     }
@@ -691,21 +440,13 @@ impl Market {
             } else {
                 continue;
             };
-            // strict mode: only tickers with a real data source resolve
-            if !self.live_only || self.has_feed(sym) {
+            // only tickers with a real data source resolve
+            if self.has_feed(sym) {
                 hits.push((score, sym.chars().count(), ins));
             }
         }
         hits.sort_by_key(|h| (h.0, h.1));
         hits.iter().take(limit).map(|h| match_row(h.2)).collect()
-    }
-}
-
-fn cmd_group(t: &str) -> &'static str {
-    match t {
-        "CL1" | "CO1" | "NG1" => "energy",
-        "GC1" | "SI1" | "HG1" | "PL1" => "metals",
-        _ => "grains",
     }
 }
 
@@ -753,7 +494,7 @@ fn remember_miss(q: &str) {
 
 /// Add an unknown US ticker from the live quote feed.
 fn discover(q: &str) -> Option<Value> {
-    if mode() == Mode::Sim || !is_ticker(q) || lock(&MISSES).get(q).is_some_and(|e| *e > now()) {
+    if !is_ticker(q) || lock(&MISSES).get(q).is_some_and(|e| *e > now()) {
         return None;
     }
     let forms = [q.to_string(), q.replace('-', "."), q.replace('.', "-")]; // BRK-B vs BRK.B
@@ -778,12 +519,12 @@ fn discover(q: &str) -> Option<Value> {
             return Some(match_row(i));
         }
         let name = if d.name.trim().is_empty() { q.to_string() } else { head(&title(d.name.trim()), 64) };
-        m.add_discovered(q, &name, d.last, d.vol.unwrap_or(0.0).max(500_000.0), &feed);
+        m.add_discovered(q, &name, &feed);
         m.apply_quote(&sym, &d);
         let stored: Map<String, Value> = m
             .discovered
             .iter()
-            .map(|(k, v)| (k.clone(), json!({"name": v, "px": m.uni[k].px, "feed": m.cnbc.get(k)})))
+            .map(|(k, v)| (k.clone(), json!({"name": v, "feed": m.cnbc.get(k)})))
             .collect();
         (match_row(&m.uni[&sym]), stored)
     };
@@ -823,7 +564,7 @@ pub fn resolve(query: &str) -> Vec<Value> {
             return vec![r];
         }
     }
-    if mode() == Mode::Sim || !(tickerish(parts[0]) || parts[0].chars().all(char::is_alphabetic)) {
+    if !(tickerish(parts[0]) || parts[0].chars().all(char::is_alphabetic)) {
         return vec![];
     }
     let cands = live::sec_name_matches(&parts.join(" "), 6);
@@ -838,49 +579,29 @@ pub fn resolve(query: &str) -> Vec<Value> {
         .collect()
 }
 
-/// Chart bars: real history first, then Yahoo, then (never in live-only mode)
-/// the simulation.
+/// Chart bars: the main source first, then Yahoo; empty when neither has them.
 pub fn history(sym: &str, rng: &str) -> Value {
-    let (m, yf) = {
-        let mk = market();
-        (mk.mode, mk.uni.get(sym).and_then(|i| i.yf.clone()))
+    let yf = market().uni.get(sym).and_then(|i| i.yf.clone());
+    let reply = |iv: &str, bars: &[Bar], src: &str| {
+        json!({"symbol": sym, "range": rng, "interval": iv, "bars": bars_json(bars), "source": src})
     };
-    if m != Mode::Sim {
-        if let Some((bars, src)) = live::history(sym, rng) {
-            let iv = if rng == "1D" || rng == "5D" { rng } else { "1d" };
-            return json!({"symbol": sym, "range": rng, "interval": iv, "bars": bars_json(&bars), "source": src});
-        }
-        let (yr, iv) = match rng {
-            "1D" => ("1d", "1m"),
-            "5D" => ("5d", "15m"),
-            "1M" => ("1mo", "1d"),
-            "3M" => ("3mo", "1d"),
-            "6M" => ("6mo", "1d"),
-            "2Y" => ("2y", "1d"),
-            "5Y" => ("5y", "1wk"),
-            _ => ("1y", "1d"),
-        };
-        if let Some(Ok(bars)) = yf.map(|t| live::yahoo(&t, yr, iv)) {
-            let tail = &bars[bars.len().saturating_sub(1000)..];
-            return json!({"symbol": sym, "range": rng, "interval": iv, "bars": bars_json(tail), "source": "live-yf"});
-        }
+    if let Some((bars, src)) = live::history(sym, rng) {
+        return reply(if rng == "1D" || rng == "5D" { rng } else { "1d" }, &bars, src);
     }
-    let mk = market();
-    if mk.live_only || !mk.uni.contains_key(sym) {
-        return json!({"symbol": sym, "range": rng, "interval": "1d", "bars": [], "source": "none"});
-    }
-    let bars = match rng {
-        "1D" => mk.sim_intraday(sym, 1, 1),
-        "5D" => mk.sim_intraday(sym, 15, 5),
-        "1M" => mk.sim_daily(sym, 22),
-        "3M" => mk.sim_daily(sym, 64),
-        "6M" => mk.sim_daily(sym, 128),
-        "1Y" => mk.sim_daily(sym, 252),
-        "2Y" => mk.sim_daily(sym, 504),
-        _ => mk.sim_daily(sym, 1300).into_iter().step_by(5).collect(),
+    let (yr, iv) = match rng {
+        "1D" => ("1d", "1m"),
+        "5D" => ("5d", "15m"),
+        "1M" => ("1mo", "1d"),
+        "3M" => ("3mo", "1d"),
+        "6M" => ("6mo", "1d"),
+        "2Y" => ("2y", "1d"),
+        "5Y" => ("5y", "1wk"),
+        _ => ("1y", "1d"),
     };
-    let iv = if rng == "5D" { "1d" } else { rng };
-    json!({"symbol": sym, "range": rng, "interval": iv, "bars": bars_json(&bars), "source": "sim"})
+    match yf.map(|t| live::yahoo(&t, yr, iv)) {
+        Some(Ok(bars)) => reply(iv, &bars[bars.len().saturating_sub(1000)..], "live-yf"),
+        _ => reply("1d", &[], "none"),
+    }
 }
 
 /// Refresh the 52-week range (background only: this uses the network).

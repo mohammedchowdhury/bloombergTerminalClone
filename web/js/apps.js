@@ -5,7 +5,7 @@ import {
 } from './util.js';
 import {
   getQuotes, getHistory, getNews, getMost, resolve, store,
-  getScreen, getEco, getOptions, getAlerts, addAlert, removeAlert, clearAlerts, getPref, setPref,
+  getScreen, getOptions, getAlerts, addAlert, removeAlert, clearAlerts, getPref, setPref,
   getCurve, getStats, getStatus, getBonds, getBondAnalysis, getTrades, getBook, getMtge, getWirp, getFund, getNewsSearch,
   getWhales, getWhale, getWhaleOverlap, getCongress, getCongressTop, getInsiders, getCalendar, getMacro, getScreenerAll, getMovers,
   getAlpha, startAlpha, getQull, runQullBacktest, runBacktest, getJobs,
@@ -117,7 +117,6 @@ def('DES', {
             <tr><td class="k">CURRENCY</td><td class="v">${esc(q.ccy)}</td></tr>
             <tr><td class="k">MARKET CAP</td><td class="v" data-c="cap">${q.cap ? fmtMoney(q.cap) : '—'}</td></tr>
             <tr><td class="k">SHARES OUT</td><td class="v">${q.shares ? fmtVol(q.shares) : '—'}</td></tr>
-            <tr><td class="k">EPS (TTM)</td><td class="v">${q.eps ? fmtPx(q.eps, 2) : '—'}</td></tr>
             <tr><td class="k">P/E (TTM)</td><td class="v">${q.pe == null ? '—' : esc(String(q.pe))}</td></tr>
             <tr><td class="k">EST. DIV YLD</td><td class="v">${q.dy != null ? Number(q.dy).toFixed(2) + '%' : '—'}</td></tr>
           </table>
@@ -130,10 +129,7 @@ def('DES', {
             <tr data-c="extrow" hidden><td class="k">EXT-HRS</td><td class="v" data-c="ext"></td></tr>
             <tr><td class="k">DAY RANGE</td><td class="v" data-c="range"></td></tr>
             <tr><td class="k">52WK RANGE</td><td class="v" data-c="yrange"></td></tr>
-            <tr><td class="k">VWAP</td><td class="v" data-c="vwap"></td></tr>
             <tr><td class="k">VOLUME</td><td class="v" data-c="vol"></td></tr>
-            <tr><td class="k">BID x SIZE</td><td class="v" data-c="bid"></td></tr>
-            <tr><td class="k">ASK x SIZE</td><td class="v" data-c="ask"></td></tr>
             <tr><td class="k">AS OF</td><td class="v" data-c="ts"></td></tr>
           </table>
         </div>
@@ -168,10 +164,7 @@ def('DES', {
       g('range').textContent = `${fmtPx(qq.low, qq.dec)} — ${fmtPx(qq.high, qq.dec)}`;
       g('yrange').textContent = (qq.ylow == null && qq.yhigh == null)
         ? '—' : `${fmtPx(qq.ylow, qq.dec)} — ${fmtPx(qq.yhigh, qq.dec)}`;
-      g('vwap').textContent = fmtPx(qq.vwap, qq.dec);
       g('vol').textContent = fmtVol(qq.volume);
-      g('bid').textContent = `${fmtPx(qq.bid, qq.dec)} × ${fmtVol(qq.bs)}`;
-      g('ask').textContent = `${fmtPx(qq.ask, qq.dec)} × ${fmtVol(qq.as_)}`;
       g('ts').textContent = fmtTime(qq.ts);
       if (qq.cap) g('cap').textContent = fmtMoney(qq.cap);
       if (!first && !Number.isNaN(prev) && prev !== qq.px) flashEl(pxN, qq.px - prev);
@@ -286,7 +279,7 @@ function gpRender(kind) {
         dec,
         span: spanFor(r),
         title: `${sec}  ${r}`,
-        source: (/^(live|synth)/.test(h.source) ? 'LIVE' : 'SIM') + ' HISTORY',
+        source: h.bars.length ? 'LIVE HISTORY' : 'NO HISTORY',
       });
       body.querySelector('[data-c="src"]').textContent = `${h.bars.length} BARS · ${h.source.toUpperCase()}`;
       $$('.chartbar [data-r]', body).forEach(b => b.classList.toggle('on', b.dataset.r === r));
@@ -358,13 +351,10 @@ def('QR', {
             <tr><td class="k">LAST</td><td class="v" data-c="px" style="font-size:16px;font-weight:800"></td></tr>
             <tr><td class="k">NET CHG</td><td class="v" data-c="ch"></td></tr>
             <tr><td class="k">%CHG</td><td class="v" data-c="pc"></td></tr>
-            <tr><td class="k">BID</td><td class="v" data-c="bid"></td></tr>
-            <tr><td class="k">ASK</td><td class="v" data-c="ask"></td></tr>
             <tr><td class="k">OPEN</td><td class="v" data-c="open"></td></tr>
             <tr><td class="k">HIGH</td><td class="v" data-c="high"></td></tr>
             <tr><td class="k">LOW</td><td class="v" data-c="low"></td></tr>
             <tr><td class="k">PREV CLOSE</td><td class="v" data-c="prev"></td></tr>
-            <tr><td class="k">VWAP</td><td class="v" data-c="vwap"></td></tr>
             <tr><td class="k">VOLUME</td><td class="v" data-c="vol"></td></tr>
             <tr><td class="k">52WK HIGH/LOW</td><td class="v" data-c="yr"></td></tr>
           </table>
@@ -378,11 +368,9 @@ def('QR', {
       </div>`;
     const g = c => body.querySelector(`[data-c="${c}"]`);
     const isCrypto = q.kind === 'crypto';
-    // real tapes/L2 are Coinbase-only. Depth and prints are only made up for a
-    // simulated instrument; a really-priced one shows none rather than fakes.
-    const fake = q.source === 'sim';
-    g('booksrc').textContent = fake ? 'SIMULATED DEPTH' : isCrypto ? 'CONNECTING ...' : 'NO L2 BOOK — DEPTH IS CRYPTO-ONLY (COINBASE)';
-    g('tapesrc').textContent = fake ? 'SIMULATED TAPE' : isCrypto ? 'CONNECTING ...' : 'NO TAPE — REAL TRADES ARE CRYPTO-ONLY (COINBASE)';
+    // real tapes and L2 books are Coinbase-only: everything else shows none
+    g('booksrc').textContent = isCrypto ? 'CONNECTING ...' : 'NO L2 BOOK — DEPTH IS CRYPTO-ONLY (COINBASE)';
+    g('tapesrc').textContent = isCrypto ? 'CONNECTING ...' : 'NO TAPE — REAL TRADES ARE CRYPTO-ONLY (COINBASE)';
     const paint = qq => {
       const pxN = g('px');
       const prev = parseFloat(pxN.dataset.v || 'NaN');
@@ -391,63 +379,16 @@ def('QR', {
       if (!Number.isNaN(prev) && prev !== qq.px) flashEl(pxN, qq.px - prev);
       g('ch').textContent = fmtChg(qq.chg, qq.dec); g('ch').className = 'v ' + chgCls(qq.chg);
       g('pc').textContent = fmtPct(qq.pct); g('pc').className = 'v ' + chgCls(qq.chg);
-      g('bid').textContent = `${fmtPx(qq.bid, qq.dec)} × ${fmtVol(qq.bs)}`;
-      g('ask').textContent = `${fmtPx(qq.ask, qq.dec)} × ${fmtVol(qq.as_)}`;
       g('open').textContent = fmtPx(qq.open, qq.dec);
       g('high').textContent = fmtPx(qq.high, qq.dec);
       g('low').textContent = fmtPx(qq.low, qq.dec);
       g('prev').textContent = fmtPx(qq.prev_close, qq.dec);
-      g('vwap').textContent = fmtPx(qq.vwap, qq.dec);
       g('vol').textContent = fmtVol(qq.volume);
       g('yr').textContent = `${fmtPx(qq.ylow, qq.dec)} / ${fmtPx(qq.yhigh, qq.dec)}`;
     };
     paint(q);
     const printsEl = g('prints');
-    let prints = 0;
-    const addPrint = (qq) => {
-      if (prints++ > 120) return;
-      const isFx = qq.kind === 'fx' || qq.kind === 'crypto';
-      const size = isFx ? (Math.floor(Math.random() * 8) + 1) + 'M'
-        : String((Math.floor(Math.random() * 50) + 1) * 100);
-      const atBid = Math.random() < 0.5;
-      const px = atBid ? qq.bid : qq.ask;
-      const dir = px >= qq.px ? 1 : -1;
-      const row = el(`<div class="pr"><span class="pt">${fmtHM(qq.ts)}:${String(Math.floor(Math.random() * 60)).padStart(2, '0')}</span>
-        <span class="pp ${dir >= 0 ? 'up' : 'dn'}">${fmtPx(px, qq.dec)}</span>
-        <span class="pz">${size}</span></div>`);
-      printsEl.prepend(row);
-      while (printsEl.children.length > 60) printsEl.lastChild.remove();
-    };
-    // simulated depth ladder (sizes stick per price level, no flicker)
     const ladderEl = g('ladder');
-    const szCache = new Map();
-    const szFor = (qq, px) => {
-      const key = px.toFixed(qq.dec + 2);
-      if (!szCache.has(key)) {
-        szCache.set(key, (qq.kind === 'fx' || qq.kind === 'crypto')
-          ? (Math.floor(Math.random() * 8) + 1) * 1000000
-          : (Math.floor(Math.random() * 40) + 1) * 100);
-      }
-      if (szCache.size > 600) szCache.clear();
-      return szCache.get(key);
-    };
-    const paintBook = (qq) => {
-      const tickSz = Math.max(Math.pow(10, -qq.dec), qq.px * 0.00004);
-      const levels = [];
-      for (let i = 7; i >= 1; i--) levels.push({ side: 'a', px: qq.ask + tickSz * i });
-      levels.push({ side: 'a', px: qq.ask, best: true });
-      levels.push({ side: 'b', px: qq.bid, best: true });
-      for (let i = 1; i <= 7; i++) levels.push({ side: 'b', px: qq.bid - tickSz * i });
-      const sizes = levels.map(l => szFor(qq, l.px));
-      const maxSz = Math.max(...sizes, 1);
-      ladderEl.innerHTML = levels.map((l, i) => `
-        <div class="lr ${l.side}${l.best ? ' best' : ''}">
-          <span class="lpx ${l.side === 'b' ? 'up' : 'dn'}">${fmtPx(l.px, qq.dec)}</span>
-          <div class="lbarwrap"><div class="lbar ${l.side}" style="width:${(sizes[i] / maxSz * 100).toFixed(0)}%"></div></div>
-          <span class="lsz">${fmtVol(sizes[i])}</span>
-        </div>`).join('');
-    };
-    if (fake) paintBook(q);
     // ---- real tape / real book (crypto streams from Coinbase Exchange) ----
     let tapeLive = false, bookLive = false;
     const tapeSrc = g('tapesrc'), bookSrc = g('booksrc');
@@ -500,11 +441,6 @@ def('QR', {
         for (const qq of qs) {
           if (qq.symbol !== sec) continue;
           paint(qq);
-          if (fake && !bookLive) paintBook(qq);
-          if (fake && !tapeLive) {
-            const n = Math.floor(Math.random() * 3);
-            for (let i = 0; i < n; i++) addPrint(qq);
-          }
         }
       },
     };
@@ -514,7 +450,7 @@ def('QR', {
 /* ================================================================== TOP / N */
 function newsList(body, opts = {}) {
   let items = [];
-  let wireNote = null;        // server notice, e.g. simulated wire disabled
+  let wireNote = null;        // server notice, shown when the list is empty
   let filter = 'ALL';
   const list = el(`<div></div>`);
   const chips = el(`<div class="chips"></div>`);
@@ -547,7 +483,7 @@ function newsList(body, opts = {}) {
     if (!shown.length) {
       list.appendChild(el(`<div class="dim" style="padding:16px">${wireNote
         ? esc(wireNote)
-        : 'NO STORIES' + (opts.sym ? ' FOR ' + esc(opts.sym) : '') + ' — NEW ITEMS APPEAR LIVE'}</div>`));
+        : 'NO STORIES' + (opts.sym ? ' FOR ' + esc(opts.sym) : '') + ''}</div>`));
     }
     for (const it of shown.slice(0, 100)) list.appendChild(row(it));
   }
@@ -566,16 +502,6 @@ function newsList(body, opts = {}) {
     a.querySelector('.back button').addEventListener('click', () => { mode = 'list'; paintList(); chipRow(); });
     list.appendChild(a);
   }
-  function add(it) {
-    items.unshift(it);
-    if (items.length > 300) items.pop();
-    if (mode === 'article') return;
-    if (!match(it)) return;
-    const r = row(it);
-    r.classList.add('fl-new');
-    list.prepend(r);
-    while (list.children.length > 100) list.lastChild.remove();
-  }
   return { root: null, async init(host) {
     host = host || body;
     const resp = await getNews(opts.sym);
@@ -585,7 +511,7 @@ function newsList(body, opts = {}) {
     const wrap = el('<div></div>');
     wrap.appendChild(chips); wrap.appendChild(list);
     host.innerHTML = ''; host.appendChild(wrap);
-  }, onNews(it) { add(it); } };
+  } };
 }
 
 def('TOP', {
@@ -607,7 +533,7 @@ def('TOP', {
         flashEl(body.querySelector('.chips') || body, 1);
       } catch { /* keep showing the last wire */ }
     }, 60000);
-    return { onNews: nl.onNews, dispose() { clearInterval(timer); } };
+    return { dispose() { clearInterval(timer); } };
   },
 });
 
@@ -641,7 +567,6 @@ def('N', {
     return {
       watch: [sec],
       onTick(qs) { for (const qq of qs) if (qq.symbol === sec) paint(qq); },
-      onNews: nl.onNews,
     };
   },
 });
@@ -2950,7 +2875,7 @@ def('STATS', {
       <div class="sec-h">DATA PROVIDERS</div>
       <div class="desc-p">CNBC batched quotes · Nasdaq daily history · Coinbase candles ·
       Frankfurter FX closes · Treasury.gov yield curve — each backs off independently on failure
-      and leaves that symbol on the simulated path.</div>`;
+      and keeps that symbol at its last real price.</div>`;
     const kv = body.querySelector('[data-c="kv"]');
     let timer = null;
     const fmtUp = s => `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m ${s % 60}s`;
@@ -2963,10 +2888,9 @@ def('STATS', {
         <tr><td class="k">API REQUESTS</td><td class="v">${s.requests.toLocaleString()}</td></tr>
         <tr><td class="k">SSE CLIENTS</td><td class="v">${s.clients}</td></tr>
         <tr><td class="k">ALERTS FIRED</td><td class="v">${s.alerts_fired}</td></tr>
-        <tr><td class="k">NEWS WIRE</td><td class="v">${s.news} stories</td></tr>
-        <tr><td class="k">DATA MODE</td><td class="v">${s.mode.toUpperCase()} — ${s.live} LIVE / ${s.sim} SIM of ${s.instruments}</td></tr>
+        <tr><td class="k">INSTRUMENTS</td><td class="v">${s.live} of ${s.instruments} with a live price</td></tr>
         <tr><td class="k">LIVE POLL</td><td class="v">${s.live_poll.hit}/${s.live_poll.mapped} hit · ${pollAge}s ago</td></tr>
-        <tr><td class="k">CACHES</td><td class="v">quotes ${s.caches.md_quote} · sim hist ${s.caches.md_hist} · live hist ${s.caches.live_hist} · eco ${s.caches.eco_events}</td></tr>`;
+        <tr><td class="k">CACHES</td><td class="v">52-week ranges ${s.caches.ranges} · chart history ${s.caches.hist}</td></tr>`;
     }
     await paint().catch(() => { });
     timer = setInterval(() => paint().catch(() => { }), 5000);
@@ -3157,8 +3081,7 @@ def('MMKT', {
     const sofr = bySym['SOFR Index'], effr = bySym['EFFR Index'], tgt = bySym['USIRP Index'];
     const spread = sofr && effr ? sofr.px - effr.px : null;
     const simNote = !sofr ? 'OVERNIGHT FIXINGS UNAVAILABLE — TREASURY BILLS ARE REAL'
-      : sofr.source === 'sim' ? 'SIMULATED RATES · LIVE TICK'
-        : 'OFFICIAL NY FED DAILY FIXINGS · TREASURIES LIVE';
+      : 'OFFICIAL NY FED DAILY FIXINGS · TREASURIES LIVE';
     body.innerHTML = `
       <div class="sec-h">MONEY MARKETS <span class="dim" style="float:right;font-weight:400">${simNote}</span></div>
       <table class="t"><thead><tr><th>RATE</th><th class="num">LAST</th><th class="num">CHG</th><th class="num">BP CHG</th></tr></thead><tbody></tbody></table>
@@ -4211,7 +4134,7 @@ def('PULSE', {
         const mins = status.session.mins_to_next || 0;
         set('session', `<b>${esc(status.session.session)}</b> — ${mins >= 1440
           ? 'opens in ' + Math.round(mins / 1440) + 'd (' + esc(status.session.next || '') + ')'
-          : 'next change in ' + Math.floor(mins / 60) + 'h ' + (mins % 60) + 'm'} · feeds: LIVE ${status.live} / SIM ${status.sim}`);
+          : 'next change in ' + Math.floor(mins / 60) + 'h ' + (mins % 60) + 'm'} · feeds: ${status.live} of ${status.instruments} priced`);
       }
     }
     const ageTimer = setInterval(() => {
@@ -4303,5 +4226,3 @@ def('HELP', {
     return {};
   },
 });
-
-export const DEFAULT_FN_LIST = Object.keys(APPS);

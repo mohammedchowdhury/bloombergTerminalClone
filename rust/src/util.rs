@@ -48,10 +48,6 @@ pub fn et_epoch(d: NaiveDate, h: u32, m: u32) -> i64 {
     New_York.from_local_datetime(&naive).earliest().map_or(0, |t| t.timestamp())
 }
 
-pub fn et_date(ts: i64) -> NaiveDate {
-    DateTime::from_timestamp(ts, 0).unwrap_or_default().with_timezone(&New_York).date_naive()
-}
-
 pub fn weekend(d: NaiveDate) -> bool {
     d.weekday().num_days_from_monday() >= 5
 }
@@ -82,21 +78,6 @@ pub fn rd(x: f64, d: usize) -> f64 {
 /// Python's round(x) for whole numbers.
 pub fn ri(x: f64) -> i64 {
     x.round_ties_even() as i64
-}
-
-/// f"{x:,.{d}f}"
-pub fn commas(x: f64, d: usize) -> String {
-    let s = format!("{:.d$}", x.abs());
-    let (int, frac) = s.split_once('.').map_or((s.as_str(), ""), |(a, b)| (a, b));
-    let mut out = String::new();
-    for (i, c) in int.chars().enumerate() {
-        if i > 0 && (int.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    let sign = if x < 0.0 { "-" } else { "" };
-    if frac.is_empty() { format!("{sign}{out}") } else { format!("{sign}{out}.{frac}") }
 }
 
 /// '7,722.72' / '+1.02%' / 4.8 -> number.
@@ -298,133 +279,4 @@ pub fn every_ok(secs: f64, name: &'static str, mut f: impl FnMut() -> bool + Sen
         }
         sleep(if ok { secs } else { secs.min(300.0) });
     });
-}
-
-// --- CPython-compatible random.Random --------------------------------------
-// The simulated market is seeded per symbol: matching Mersenne Twister draw
-// for draw makes both servers show the same simulated history.
-
-pub struct PyRandom {
-    mt: [u32; 624],
-    idx: usize,
-    gauss_next: Option<f64>,
-}
-
-impl PyRandom {
-    pub fn new(seed: u64) -> Self {
-        let mut key = vec![seed as u32];
-        if seed >> 32 != 0 {
-            key.push((seed >> 32) as u32);
-        }
-        let mut mt = [0u32; 624];
-        mt[0] = 19_650_218;
-        for i in 1..624 {
-            mt[i] = 1_812_433_253u32.wrapping_mul(mt[i - 1] ^ (mt[i - 1] >> 30)).wrapping_add(i as u32);
-        }
-        let (mut i, mut j) = (1, 0);
-        for _ in 0..624 {
-            mt[i] = (mt[i] ^ (mt[i - 1] ^ (mt[i - 1] >> 30)).wrapping_mul(1_664_525))
-                .wrapping_add(key[j])
-                .wrapping_add(j as u32);
-            i += 1;
-            j = (j + 1) % key.len();
-            if i == 624 {
-                mt[0] = mt[623];
-                i = 1;
-            }
-        }
-        for _ in 0..623 {
-            mt[i] = (mt[i] ^ (mt[i - 1] ^ (mt[i - 1] >> 30)).wrapping_mul(1_566_083_941)).wrapping_sub(i as u32);
-            i += 1;
-            if i == 624 {
-                mt[0] = mt[623];
-                i = 1;
-            }
-        }
-        mt[0] = 0x8000_0000;
-        PyRandom { mt, idx: 624, gauss_next: None }
-    }
-
-    /// Seeded from the clock, for ticks and live headlines.
-    pub fn clock() -> Self {
-        Self::new((now() * 1e6) as u64)
-    }
-
-    /// random.Random(zlib.crc32(text))
-    pub fn named(text: &str) -> Self {
-        let mut crc = !0u32;
-        for b in text.bytes() {
-            crc ^= b as u32;
-            for _ in 0..8 {
-                crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
-            }
-        }
-        Self::new(!crc as u64)
-    }
-
-    fn next(&mut self) -> u32 {
-        if self.idx >= 624 {
-            for k in 0..624 {
-                let y = (self.mt[k] & 0x8000_0000) | (self.mt[(k + 1) % 624] & 0x7fff_ffff);
-                self.mt[k] = self.mt[(k + 397) % 624] ^ (y >> 1) ^ ((y & 1).wrapping_neg() & 0x9908_b0df);
-            }
-            self.idx = 0;
-        }
-        let mut y = self.mt[self.idx];
-        self.idx += 1;
-        y ^= y >> 11;
-        y ^= (y << 7) & 0x9d2c_5680;
-        y ^= (y << 15) & 0xefc6_0000;
-        y ^ (y >> 18)
-    }
-
-    pub fn random(&mut self) -> f64 {
-        let (a, b) = ((self.next() >> 5) as f64, (self.next() >> 6) as f64);
-        (a * 67_108_864.0 + b) / 9_007_199_254_740_992.0
-    }
-
-    pub fn uniform(&mut self, a: f64, b: f64) -> f64 {
-        a + (b - a) * self.random()
-    }
-
-    pub fn gauss(&mut self, mu: f64, sigma: f64) -> f64 {
-        let z = self.gauss_next.take().unwrap_or_else(|| {
-            let x = self.random() * std::f64::consts::TAU;
-            let g = (-2.0 * (1.0 - self.random()).ln()).sqrt();
-            self.gauss_next = Some(x.sin() * g);
-            x.cos() * g
-        });
-        mu + z * sigma
-    }
-
-    pub fn below(&mut self, n: usize) -> usize {
-        let bits = usize::BITS - n.leading_zeros();
-        loop {
-            let r = (self.next() >> (32 - bits)) as usize;
-            if r < n {
-                return r;
-            }
-        }
-    }
-
-    pub fn randint(&mut self, a: i64, b: i64) -> i64 {
-        a + self.below((b - a + 1) as usize) as i64
-    }
-
-    pub fn choice<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
-        &xs[self.below(xs.len())]
-    }
-
-    /// random.sample for the small populations used here (pool algorithm).
-    pub fn sample<T: Clone>(&mut self, xs: &[T], k: usize) -> Vec<T> {
-        let mut pool = xs.to_vec();
-        (0..k)
-            .map(|i| {
-                let j = self.below(xs.len() - i);
-                let got = pool[j].clone();
-                pool[j] = pool[xs.len() - i - 1].clone();
-                got
-            })
-            .collect()
-    }
 }

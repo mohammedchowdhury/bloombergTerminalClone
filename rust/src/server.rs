@@ -1,9 +1,9 @@
 //! HTTP/1.1 server: static web client, JSON API and the event stream. One
 //! thread per connection, which is plenty for a local terminal.
 
-use crate::market::{self, market, Mode};
+use crate::market::{self, market};
 use crate::util::*;
-use crate::{alpha, bonds, desk, eco, feeds, filings, hub, live, news, options, prefs};
+use crate::{alpha, bonds, desk, feeds, filings, hub, live, options, prefs};
 use include_dir::{include_dir, Dir};
 use indexmap::IndexMap;
 use std::collections::HashMap;
@@ -431,7 +431,6 @@ fn all_quotes(kind: Option<&str>) -> Vec<Value> {
 fn route(req: &Request) -> Result<Value, ApiError> {
     static TAPE: Cache = LazyLock::new(Default::default);
     static BOOK: Cache = LazyLock::new(Default::default);
-    let live_only = market::mode() == Mode::Live;
     let sym = req.q("symbol");
     let missing = |why: &str| Err((404, why.to_string()));
     Ok(match req.path.as_str() {
@@ -465,15 +464,11 @@ fn route(req: &Request) -> Result<Value, ApiError> {
         }
         "/api/news" => {
             let sym = req.opt("symbol");
-            if live_only {
-                let mut items = live::real_news(sym, None).map_err(upstream)?;
-                if let Some(s) = sym {
-                    items.iter_mut().for_each(|i| i["symbols"] = json!([s])); // RSS carries no tickers
-                }
-                json!({"items": items, "note": "REAL NEWS — LIVE RSS FEEDS (CNBC · GOOGLE NEWS)", "source": "live"})
-            } else {
-                json!({"items": news::latest(req.int("limit", 80).clamp(1, 200) as usize, sym)})
+            let mut items = live::real_news(sym, None).map_err(upstream)?;
+            if let Some(s) = sym {
+                items.iter_mut().for_each(|i| i["symbols"] = json!([s])); // RSS carries no tickers
             }
+            json!({"items": items, "note": "REAL NEWS — LIVE RSS FEEDS (CNBC · GOOGLE NEWS)", "source": "live"})
         }
         "/api/news_search" => {
             let q = head(req.q("q").trim(), 80);
@@ -484,26 +479,23 @@ fn route(req: &Request) -> Result<Value, ApiError> {
         }
         "/api/trades" => match cached(&TAPE, sym, 5.0, || live::tape(sym))? {
             Some(t) => json!({"trades": t, "source": "live"}),
-            None => json!({"sim": true, "trades": []}),
+            None => json!({"trades": []}),
         },
         "/api/book" => match cached(&BOOK, sym, 3.0, || live::book(sym))? {
             Some(b) => json!({"book": b, "source": "live"}),
-            None => json!({"sim": true, "book": null}),
+            None => json!({"book": null}),
         },
         "/api/status" => {
             let m = market();
             let (n, real) = (m.uni.len(), m.live_count());
-            json!({"instruments": n, "live": real, "sim": n - real, "mode": m.mode.name(), "uptime": (now() - *START) as i64,
-                   "version": VERSION, "news": news::count(), "clients": hub::clients(), "session": market::session_info(),
-                   "live_only": live_only, "scan": alpha::progress()})
+            json!({"instruments": n, "live": real, "uptime": (now() - *START) as i64,
+                   "version": VERSION, "clients": hub::clients(), "session": market::session_info(),
+                   "scan": alpha::progress()})
         }
         "/api/screen" => {
             let keys = ["symbol", "name", "kind", "sector", "ccy", "px", "pct", "high", "low", "cap", "pe", "volume", "dy"];
             json!({"rows": all_quotes(req.opt("kind")).iter().map(|q| pick(q, &keys)).collect::<Vec<_>>()})
         }
-        "/api/eco" if live_only => json!({"events": [], "burst": false, "disabled": true,
-                                          "note": "SIMULATED ECONOMIC CALENDAR DISABLED — LIVE-ONLY MODE"}),
-        "/api/eco" => json!({"events": eco::schedule(), "burst": market().burst() > 1.0}),
         "/api/mtge" => desk::mbs_ladder(),
         "/api/wirp" => desk::wirp(),
         "/api/whales" if req.q("view") == "overlap" => filings::overlap(),
@@ -548,7 +540,7 @@ fn route(req: &Request) -> Result<Value, ApiError> {
             q.retain(|q| want.is_empty() || want == "ALL" || gs(q, "sector") == want);
             json!({"bonds": q})
         }
-        "/api/bonds/analysis" => bonds::analysis(sym).ok_or_else(|| (404, "unknown bond".to_string()))?,
+        "/api/bonds/analysis" => bonds::analysis(sym).ok_or_else(|| (404, "unknown bond, or its curve has no live quote".to_string()))?,
         "/api/curve" => {
             let curve = live::treasury_curve();
             let base = curve.get("10Y").map_or(&[][..], |b| b.as_slice());
@@ -561,8 +553,7 @@ fn route(req: &Request) -> Result<Value, ApiError> {
                 .map(|b| json!({"date": b.date(), "y": live::TENORS.map(|t| at(t.0, b.date()))}))
                 .collect();
             let mut m = market();
-            json!({"tenors": live::TENORS.map(|t| t.0), "now": live::TENORS.map(|t| m.px(t.2)), "history": hist,
-                   "burst": m.burst() > 1.0})
+            json!({"tenors": live::TENORS.map(|t| t.0), "now": live::TENORS.map(|t| m.px(t.2)), "history": hist})
         }
         "/api/stats" => {
             let (hit, ts) = hub::last_poll();
@@ -570,18 +561,17 @@ fn route(req: &Request) -> Result<Value, ApiError> {
             let (n, real) = (m.uni.len(), m.live_count());
             json!({"uptime": (now() - *START) as i64, "ticks": hub::TICKS.load(Ordering::Relaxed),
                    "requests": REQUESTS.load(Ordering::Relaxed), "clients": hub::clients(),
-                   "alerts_fired": hub::FIRED.load(Ordering::Relaxed), "news": news::count(), "mode": m.mode.name(),
-                   "instruments": n, "live": real, "sim": n - real,
+                   "alerts_fired": hub::FIRED.load(Ordering::Relaxed), "instruments": n, "live": real,
                    "live_poll": {"hit": hit, "ts": ts, "mapped": m.cnbc.len()},
-                   "caches": {"md_quote": 0, "md_hist": m.ranges(), "live_hist": live::hist_cached(), "eco_events": eco::count()}})
+                   "caches": {"ranges": m.ranges(), "hist": live::hist_cached()}})
         }
         "/api/options" => {
             let found = {
                 let mut m = market();
                 let vol = m.uni.get(sym).filter(|i| i.kind == "eq").map(|i| i.vol);
-                vol.and_then(|v| Some((v, m.px(sym)?, m.burst())))
+                vol.and_then(|v| Some((v, m.px(sym)?)))
             };
-            let Some((vol, px, burst)) = found else { return missing("no option chain for symbol (equities only)") };
+            let Some((vol, px)) = found else { return missing("no option chain for symbol (equities only)") };
             // anchor the surface to realized volatility when real bars exist
             let h = market::history(sym, "3M");
             let c: Vec<f64> = rows(&h, "bars").iter().filter_map(|b| b[4].as_f64()).collect();
@@ -590,7 +580,7 @@ fn route(req: &Request) -> Result<Value, ApiError> {
                 let m = rets.iter().sum::<f64>() / rets.len() as f64;
                 (rets.iter().map(|x| (x - m).powi(2)).sum::<f64>() / rets.len() as f64 * 252.0).sqrt()
             });
-            options::chain(sym, vol, px, burst, realized)
+            options::chain(sym, vol, px, realized)
         }
         "/api/alerts" => json!({"alerts": hub::alerts()}),
         "/api/alerts/add" => hub::add_alert(sym, req.q("op"), req.q("px").trim().parse().ok()).map_err(|e| (400, e))?,

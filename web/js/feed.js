@@ -7,7 +7,6 @@ let subT = null;                     // debounce: symbol churn shouldn't reconne
 let lastMsg = 0;                     // watchdog: freshness of the live stream
 const tickSubs = new Set();
 const pxHist = new Map();          // symbol -> recent live prints (watchlist sparks)
-const newsSubs = new Set();
 const statusSubs = new Set();
 const alertSubs = new Set();
 
@@ -46,8 +45,6 @@ function connect() {
         }
       }
       tickSubs.forEach(f => { try { f(clean); } catch { /* one bad panel can't kill the feed */ } });
-    } else if (m.type === 'news') {
-      if (m.item) newsSubs.forEach(f => { try { f(m.item); } catch { /* noop */ } });
     } else if (m.type === 'alert') {
       if (m.alert) alertSubs.forEach(f => { try { f(m.alert); } catch { /* noop */ } });
     }
@@ -74,6 +71,5 @@ export function subscribe(symbols) {
 
 export function onTick(f) { tickSubs.add(f); return () => tickSubs.delete(f); }
 export function pxBuffer(sym) { return pxHist.get(sym) || []; }
-export function onNews(f) { newsSubs.add(f); return () => newsSubs.delete(f); }
 export function onStatus(f) { statusSubs.add(f); return () => statusSubs.delete(f); }
 export function onAlert(f) { alertSubs.add(f); return () => alertSubs.delete(f); }

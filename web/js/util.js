@@ -88,7 +88,7 @@ export function shortName(q) {
 }
 
 // flash a cell green/red when its numeric text changes.
-// Throttled per node: the sim touches nearly every price every second, and
+// Throttled per node: a poll can touch nearly every price at once, and
 // restarting the blink each time leaves cells permanently tinted. One blink
 // per cell per ~2s reads as discrete ticks instead of a strobing wall.
 const _lastFlash = new WeakMap();
