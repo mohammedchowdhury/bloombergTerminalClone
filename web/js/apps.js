@@ -1445,7 +1445,8 @@ def('JOBS', {
 // swing setups — server-side in rust/src/alpha.rs, sharing the ALPHA
 // scan engine and bar cache. Educational approximation of public criteria,
 // not affiliated with him and not investment advice.
-const QULL_SETUPS = ['BREAKOUT', 'FLAT TOP', 'BURST', 'PULLBACK', 'HTF'];
+const QULL_SETUPS = ['EP', 'BREAKOUT', 'FLAT TOP', 'PARA SHORT'];   // his three setups
+const QULL_EXTRAS = ['BURST', 'PULLBACK', 'HTF'];
 
 def('QULL', {
   title: () => 'Qullamaggie Scanner — Momentum Setups',
@@ -1456,24 +1457,34 @@ def('QULL', {
       <div class="alpha-filters">
         <span class="lbl">SETUP</span>
         <span class="cy qf on" data-c="qf" data-v="ALL">ALL</span>
-        <span class="dim">·</span><span class="cy qf" data-c="qf" data-v="PARA" title="every scanned name ranked by parabolic-likelihood score">★ PARA</span>
+        <span class="dim">·</span><span class="cy qf" data-c="qf" data-v="LEADERS" title="top 2% of liquid stocks by gain over 1, 3 or 6 months">LEADERS</span>
         ${QULL_SETUPS.map(s => `<span class="dim">·</span><span class="cy qf" data-c="qf" data-v="${s}">${s}</span>`).join('')}
-        <span class="dim" style="padding:0 6px">·</span><span class="lbl">TT ONLY</span>
-        <span class="cy qf" data-c="qf" data-v="TT">ON</span>
+        <span class="dim" style="padding:0 6px">·</span><span class="lbl">EXTRAS</span>
+        ${QULL_EXTRAS.map(s => `<span class="cy qf" data-c="qf" data-v="${s}">${s}</span><span class="dim">·</span>`).join('')}
+        <span class="cy qf" data-c="qf" data-v="MOMENTUM" title="every scanned name ranked by our own momentum score">MOMENTUM</span><span class="dim">·</span>
+        <span class="cy qf" data-c="qf" data-v="TT" title="passes the trend template">TREND</span>
         <input data-c="fq" spellcheck="false" autocomplete="off" placeholder="FILTER" maxlength="24">
       </div>
       <div class="alpha-method" data-c="mbox" hidden>
-        <div class="sec-h">THE SETUPS — QULLAMAGGIE'S PUBLIC SWING CRITERIA (APPROXIMATED)</div>
+        <div class="sec-h">HIS THREE SETUPS — FROM QULLAMAGGIE.COM</div>
         <table class="kv">
-          <tr><td class="k">BASE GATES</td><td class="v">Price ≥ $5 and ≥ $20M/day average dollar volume — he sizes for ~$100M/day, so check the $ADV column before committing size. Anything thinner never reaches the list</td></tr>
-          <tr><td class="k">TREND TEMPLATE</td><td class="v">Gate for the continuation setups: price &gt; SMA50, SMA50 &gt; SMA200, SMA200 rising, ≥30% above the 52-week low, within 25% of the 52-week high (Minervini-style template — the same base filter he credits)</td></tr>
-          <tr><td class="k">BURST</td><td class="v">Up ≥20% in ~10 sessions while riding a rising SMA20 — his momentum-burst bread and butter, usually 3-5 day swings</td></tr>
-          <tr><td class="k">BREAKOUT</td><td class="v">Within 3% of the 100-day high, 5-day range ≤7% (tight), volume ≥1.3× the 50-day average — expansion confirming the pivot</td></tr>
-          <tr><td class="k">FLAT TOP</td><td class="v">The same tight pivot at highs without the volume yet — the watchlist state before the breakout</td></tr>
-          <tr><td class="k">PULLBACK</td><td class="v">Up ≥25% over 2 months, first pullback into a rising SMA20, still above SMA50 — buyable weakness in strength</td></tr>
-          <tr><td class="k">HTF</td><td class="v">High tight flag: doubled in ~2 months and still holding within 25% of the high — his signature home-run setup</td></tr>
+          <tr><td class="k">LEADERS</td><td class="v">Top 2% by gain over 1, 3 or 6 months — where he starts looking. BREAKOUT and FLAT TOP must have been on it <span class="dim">[ours: at any point in the last 2 months]</span></td></tr>
+          <tr><td class="k">EP</td><td class="v">Episodic pivot: gapped up ≥10% on big volume and was not sold off, in the last 5 sessions. FLAT = had not rallied in the 3–6 months before, which he rates best. He wants a real reason behind it, usually earnings: check the news <span class="dim">[ours: ≥3× the 50-day volume, closed at or above the open, 5 sessions, flat = under 20%]</span></td></tr>
+          <tr><td class="k">BREAKOUT</td><td class="v">A 30%+ move, then 2 weeks to 2 months of tightening with higher lows on a rising 20-day average, and today the first close above it with a wider range <span class="dim">[ours: gave back at most half the move]</span></td></tr>
+          <tr><td class="k">FLAT TOP</td><td class="v">The same chart still under its high — the watchlist before the breakout <span class="dim">[ours: within 5%]</span></td></tr>
+          <tr><td class="k">PARA SHORT</td><td class="v">Up ≥50% (≥300% for smaller names) within 3 weeks and up 3+ days in a row: a candidate to FALL. He calls it by far the riskiest <span class="dim">[ours: "larger" = ≥$200M traded a day]</span></td></tr>
+          <tr><td class="k">ADR%</td><td class="v">Average daily range over 20 sessions. His stop is the low of the day and never wider than this</td></tr>
         </table>
-        <div class="alpha-note">Setups are approximated from criteria he shares publicly (qullamaggie.com and his streams); they are not his proprietary scans and this screen is not affiliated with him. A tag means the chart-shape matches the definition — entries, stops and risk (he sizes position inversely to stop width, via ATR) remain your job. Same scan engine and bar cache as ALPHA; the list updates live while a scan runs and survives server restarts. ★PARA ranks every scanned name by a parabolic-likelihood blend (setup tag 30%, 5-day acceleration 20%, tightness 15%, volume expansion 15%, 52W position 10%, ATR 10%); BACKTEST runs the event study over every historical day each setup matched. EDUCATIONAL RESEARCH TOOL — NOT INVESTMENT ADVICE.</div>
+        <div class="sec-h">EXTRAS — NOT AMONG HIS SETUPS</div>
+        <table class="kv">
+          <tr><td class="k">BURST</td><td class="v">Up ≥20% in ~10 sessions while riding a rising SMA20</td></tr>
+          <tr><td class="k">PULLBACK</td><td class="v">Up ≥25% over 2 months, first pullback into a rising SMA20, still above SMA50</td></tr>
+          <tr><td class="k">HTF</td><td class="v">High tight flag: doubled in ~2 months and within 25% of the high. He mentions it as a breakout variation</td></tr>
+          <tr><td class="k">MOMENTUM</td><td class="v">Our own 0–100 score: setup, 5-day gain, tightness, volume, distance from the high, range</td></tr>
+          <tr><td class="k">TREND</td><td class="v">Price &gt; SMA50 &gt; SMA200, SMA200 rising, ≥30% above the 52-week low, within 25% of the high. Required for PULLBACK and HTF</td></tr>
+          <tr><td class="k">BASE GATES</td><td class="v">Ours: price ≥ $5 and ≥ $20M traded a day</td></tr>
+        </table>
+        <div class="alpha-note">He enters on the first minutes of trading; this scan reads daily charts, so it finds candidates, not entries. [ours] marks numbers he does not give. Not his scans, not affiliated with him, not advice.</div>
       </div>
       <div data-c="out"></div>`;
     const statusEl = body.querySelector('[data-c="status"]');
@@ -1491,7 +1502,8 @@ def('QULL', {
     const markFilter = () => $$('.qf', body).forEach(c =>
       c.classList.toggle('on', c.dataset.v === filter));
     const match = r =>
-      (filter === 'ALL' || (filter === 'TT' ? r.tt : r.setups.includes(filter)))
+      (filter === 'ALL' ? r.setups.length > 0
+        : filter === 'TT' ? r.tt : filter === 'LEADERS' ? (r.lead || []).length > 0 : r.setups.includes(filter))
       && (!query || r.sym.includes(query) || r.name.toUpperCase().includes(query));
 
     // ---------------------------------------------------------------- backtest
@@ -1517,7 +1529,7 @@ def('QULL', {
         wrap.querySelector('[data-c="qbtt"]').innerHTML = '';
         return;
       }
-      const order = ['BREAKOUT', 'FLAT TOP', 'BURST', 'PULLBACK', 'HTF', 'ANY'];
+      const order = ['EP', 'EP FLAT', 'BREAKOUT', 'FLAT TOP', 'LEADERS', 'PARA SHORT', 'OLD BREAKOUT', 'OLD FLAT TOP', 'BURST', 'PULLBACK', 'HTF'];
       const rows = order.filter(s => bt.setups[s]).map(s => ({ s, x: bt.setups[s] }));
       wrap.querySelector('[data-c="qbtt"]').innerHTML = `
         <table class="t"><thead><tr>
@@ -1526,7 +1538,7 @@ def('QULL', {
           <th class="num">AVG 21D</th><th class="num">MED 21D</th><th class="num">≥25% IN 21D</th><th class="num">UNIV ≥25%</th>
         </tr></thead><tbody>
         ${rows.map(({ s, x }) => `<tr>
-          <td class="tk">${s}</td><td class="num">${x.n}</td>
+          <td class="tk">${s}${s === 'PARA SHORT' ? ' <span class="dim" title="a short: falling prices are the win">(WANTS DOWN)</span>' : ''}</td><td class="num">${x.n}</td>
           <td class="num ${x.win10 > 50 ? 'up' : 'dn'}">${x.win10}%</td>
           <td class="num ${x.avg5 > 0 ? 'up' : 'dn'}">${x.avg5}%</td>
           <td class="num ${x.avg10 > 0 ? 'up' : 'dn'}">${x.avg10}%</td>
@@ -1537,39 +1549,49 @@ def('QULL', {
           <td class="num">${x.para21}%</td>
           <td class="num dim">${x.basePara21 ?? '—'}%</td>
         </tr>`).join('')}</tbody></table>`;
-      statsEl.textContent = `${bt.coverage} NAMES · ${bt.days} SESSIONS (${bt.span?.[0]} → ${bt.span?.[1]}) · EDGES ARE IN-SAMPLE, SURVIVORSHIP-BIASED, AND NOT A PROMISE`;
+      statsEl.textContent = `${bt.coverage} NAMES · ${bt.days} SESSIONS (${bt.span?.[0]} → ${bt.span?.[1]})${bt.unverified ? ` · ${bt.unverified} LEFT OUT: SPLIT HISTORY UNKNOWN` : ''} · BUYS AT THE CLOSE WITH NO STOP — HE ENTERS EARLY, STOPS OUT AT THE LOW OF THE DAY AND LETS WINNERS RUN, SO THIS RATES THE CHART PATTERN, NOT HIS TRADING · TODAY'S LISTINGS ONLY, NOT A PROMISE`;
     }
 
     function statusLine(st) {
       const mk = (st.market || 'NASDAQ').toUpperCase();
       if (st.running) {
-        return `SCANNING ${mk} — ${st.done}/${st.total} · FAILED ${st.failed} · ${(st.results || []).length} SETUP MATCHES SO FAR · TABLE UPDATES LIVE`;
+        return `SCANNING ${mk} — ${st.done}/${st.total} · FAILED ${st.failed} · ${(st.results || []).length} NAMES SO FAR · TABLE UPDATES LIVE`;
       }
       const head = (st.results || []).length
-        ? `${st.results.length} SETUP MATCHES · ${mk}` : `NO MATCHES YET — HIT RESCAN`;
+        ? `${st.results.filter(r => r.setups.length).length} SETUP MATCHES · ${st.results.filter(r => (r.lead || []).length).length} LEADERS · ${mk}` : `NO MATCHES YET — HIT RESCAN`;
       const t = st.finished ? new Date(st.finished * 1000).toLocaleTimeString('en-US', { hour12: false }) : '';
       const err = st.error ? ` · ${st.error}` : '';
       return `${head}${err}${t ? ' · ' + t : ''}`;
     }
 
+    const setupCell = r => {
+      const tags = (r.setups || []).map(s => {
+        if (s !== 'EP' || !r.ep) return `<b>${esc(s)}</b>`;
+        const when = r.ep.age ? `${r.ep.age}D AGO` : 'LATEST DAY';
+        return `<b title="gapped ${r.ep.gap}% on ${r.ep.volX}× volume, ${when}">EP +${r.ep.gap}%${r.ep.flat ? ' FLAT' : ''}</b>`;
+      });
+      const lead = (r.lead || []).length ? `<span class="dim" title="top 2% over these periods">LEADER ${r.lead.map(esc).join('/')}</span>` : '';
+      return [...tags, lead].filter(Boolean).join(' · ') || '<span class="dim">—</span>';
+    };
+
     function renderTable(st) {
-      const paraMode = filter === 'PARA';
+      const paraMode = filter === 'MOMENTUM';
       const source = paraMode ? (st.para || []) : (st.results || []).filter(match);
       const rows = source.filter(r =>
         !query || r.sym.includes(query) || (r.name || '').toUpperCase().includes(query));
       for (const k of Object.keys(trs)) delete trs[k];
       if (!rows.length) { out.innerHTML = `<div class="alpha-note">NO NAMES MATCH THE CURRENT FILTER.</div>`; return; }
       out.innerHTML = `
-        <div class="sec-h">${paraMode ? '★ PARABOLIC SCORE — TOP NAMES BY EXPLOSION LIKELIHOOD' : `${rows.length} MATCHES · SHOWING ${Math.min(30, rows.length)}`} <span class="dim" style="float:right;font-weight:400">${paraMode ? 'SCORE / 100 · SORTED BY SCORE · CLICK ROW FOR DES' : 'SORTED: MOST SETUPS → STRONGEST 3M · CLICK ROW FOR DES'}</span></div>
+        <div class="sec-h">${paraMode ? 'MOMENTUM SCORE — OUR OWN RANKING, NOT ONE OF HIS SETUPS' : `${rows.length} MATCHES · SHOWING ${Math.min(60, rows.length)}`} <span class="dim" style="float:right;font-weight:400">${paraMode ? 'SCORE / 100 · SORTED BY SCORE · CLICK ROW FOR DES' : 'SORTED: HIS SETUPS FIRST → STRONGEST 3M · CLICK ROW FOR DES'}</span></div>
         <table class="t"><thead><tr>
           <th>#</th><th>TICKER</th><th>NAME</th>${paraMode ? '<th>SCORE</th>' : ''}<th>SETUPS</th>
           <th class="num">LAST</th><th class="num">CHG</th><th class="num">1M%</th><th class="num">3M%</th>
-          <th class="num">ATR%</th><th class="num">$ADV</th><th class="num">OFF-HI%</th><th class="num">VOL×</th>
+          <th class="num" title="average daily range, 20 sessions">ADR%</th><th class="num">$ADV</th><th class="num">OFF-HI%</th><th class="num">VOL×</th>
           <th></th><th></th>
         </tr></thead><tbody></tbody></table>`;
       const tbody = out.querySelector('tbody');
       watchSyms.length = 0;
-      rows.slice(0, paraMode ? 30 : 30).forEach((r, i) => {
+      rows.slice(0, 60).forEach((r, i) => {
         const click = r.disp || r.sym;
         const addCell = r.onfeed
           ? `<td class="num cy" data-w="${esc(r.disp)}" title="add to watchlist" style="font-size:10px">+W</td>`
@@ -1581,10 +1603,10 @@ def('QULL', {
           <td class="tk">${esc(r.sym)}</td>
           <td class="nm">${esc(r.name)}</td>
           ${scoreCell}
-          <td class="qsetups">${(r.setups || []).map(s => `<b>${esc(s)}</b>`).join(' · ') || '<span class="dim">—</span>'}${(r.setups || []).length || !r.tt ? '' : ` <span class="dim" title="failed template: ${esc((r.ttMiss || []).join('; '))}">TT✗</span>`}</td>
+          <td class="qsetups">${setupCell(r)}</td>
           <td class="num" data-c="px"></td><td class="num" data-c="ch"></td>
           <td class="num">${r.g1m == null ? '—' : esc(String(r.g1m))}</td><td class="num">${r.g3m == null ? '—' : esc(String(r.g3m))}</td>
-          <td class="num dim" title="14-day ATR as % of price — he sizes positions inversely to stop width">${r.atrPct == null ? '—' : esc(String(r.atrPct))}</td>
+          <td class="num dim" title="average daily range over 20 sessions — his stop is never wider than this">${r.adrPct == null ? '—' : esc(String(r.adrPct))}</td>
           <td class="num dim" title="average dollar volume per day">$${fmtVol(r.advUsd)}</td>
           <td class="num dim">${r.offHi == null ? '—' : esc(String(r.offHi))}</td>
           <td class="num dim" title="today's volume vs the 50-day average — ≥1.3× confirms a breakout">${r.volX ?? '—'}</td>
@@ -1658,12 +1680,12 @@ def('QULL', {
       } else if (c === 'rescan') {
         rescan();
       } else if (c === 'csv' && lastSt && ((lastSt.results || []).length || (lastSt.para || []).length)) {
-        const csv = [['TICKER', 'NAME', 'SETUPS', 'TT_PASS', 'PARA_SCORE', 'LAST', 'DAY_CHG_PCT',
-          'GAIN_1M_PCT', 'GAIN_3M_PCT', 'ATR_PCT', 'AVG_USD_VOL', 'OFF_52W_HIGH_PCT', 'VOL_VS_50D', 'ONFEED']];
-        const src = filter === 'PARA' ? (lastSt.para || []) : (lastSt.results || []);
+        const csv = [['TICKER', 'NAME', 'SETUPS', 'LEADER', 'EP_GAP_PCT', 'EP_SESSIONS_AGO', 'TREND_PASS', 'MOMENTUM_SCORE', 'LAST', 'DAY_CHG_PCT',
+          'GAIN_1M_PCT', 'GAIN_3M_PCT', 'ADR_PCT', 'ATR_PCT', 'AVG_USD_VOL', 'OFF_52W_HIGH_PCT', 'VOL_VS_50D', 'ONFEED']];
+        const src = filter === 'MOMENTUM' ? (lastSt.para || []) : (lastSt.results || []);
         for (const r of src) {
-          csv.push([r.sym, r.name, (r.setups || []).join('|'), r.tt ? 'Y' : 'N', r.pscore ?? '',
-            r.px, r.pct, r.g1m, r.g3m, r.atrPct, r.advUsd, r.offHi, r.volX, r.onfeed ? 'Y' : 'N']);
+          csv.push([r.sym, r.name, (r.setups || []).join('|'), (r.lead || []).join('|'), r.ep?.gap ?? '', r.ep?.age ?? '', r.tt ? 'Y' : 'N', r.pscore ?? '',
+            r.px, r.pct, r.g1m, r.g3m, r.adrPct, r.atrPct, r.advUsd, r.offHi, r.volX, r.onfeed ? 'Y' : 'N']);
         }
         downloadCSV('qull_scanner.csv', csv);
       }
@@ -3928,7 +3950,7 @@ def('HELP', {
       ['FXC', 'FX cross-rate matrix', 'FXC'],
       ['EQS', 'Equity screener — live universe + all 7,000 US stocks', 'EQS'],
       ['ALPHA', 'Model desk — factor ranking of all NASDAQ / US listings (not advice)', 'ALPHA'],
-      ['QULL', 'Qullamaggie scanner — burst / breakout / pullback setups across NASDAQ (not advice)', 'QULL'],
+      ['QULL', 'Qullamaggie scanner — episodic pivots, breakouts, parabolic shorts, leaders (not advice)', 'QULL'],
       ['IMAP', 'Market-cap heatmap of the equity universe', 'IMAP'],
       ['SECT', 'Sector board — preferreds, commodities, indices, any sector', 'SECT COMMODITY'],
       ['COR', 'Correlation matrix + beta vs SPX', 'COR AAPL MSFT NVDA'],

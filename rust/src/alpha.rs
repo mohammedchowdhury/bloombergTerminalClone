@@ -116,6 +116,12 @@ fn cache_path(sym: &str) -> PathBuf {
     data_dir().join("alpha_cache").join(format!("{name}.json"))
 }
 
+fn read_splits(path: &PathBuf) -> Option<Splits> {
+    let d: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let one = |s: &Value| Some((s[0].as_str()?.to_string(), s[1].as_f64()?));
+    Some(d["splits"].as_array()?.iter().filter_map(one).collect())
+}
+
 fn read_bars(path: &PathBuf, max_age: f64) -> Option<Vec<Bar>> {
     let d: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
     if d["v"] != 2 || now() - gf(&d, "t").unwrap_or(0.0) >= max_age {
@@ -146,13 +152,21 @@ fn bars_for(sym: &str) -> Vec<Bar> {
     let got = ["stocks", "etf"].iter().find_map(|c| live::nasdaq_history(sym, 800, c).ok().filter(|b| !b.is_empty()));
     let bars = got.filter(|b| b.len() >= 21).unwrap_or_default();
     if !bars.is_empty() {
-        save_bars(&path, &bars);
+        save_bars(&path, &bars, None);
     }
     bars
 }
 
-fn save_bars(path: &std::path::Path, bars: &[Bar]) {
-    let body = json!({"v": 2, "t": now(), "bars": crate::market::bars_json(bars)});
+/// Splits as (date, new shares per old share).
+pub type Splits = Vec<(String, f64)>;
+
+/// `splits` go with these exact bars: a later split breaks the daily top-up, and
+/// the fresh download that follows starts without any.
+fn save_bars(path: &std::path::Path, bars: &[Bar], splits: Option<&Splits>) {
+    let mut body = json!({"v": 2, "t": now(), "bars": crate::market::bars_json(bars)});
+    if let Some(s) = splits {
+        body["splits"] = json!(s);
+    }
     write_atomic(path, &body.to_string());
 }
 
@@ -226,7 +240,8 @@ fn top_up_all(syms: &[String]) {
     for (sym, (bars, q)) in names.iter().zip(&mut pairs) {
         let closed = iso(&q.day).is_some_and(|d| now() > et_epoch(d, 16, 15) as f64);
         if top_up(bars, q, before[&q.day].as_deref(), closed) {
-            save_bars(&cache_path(sym), bars);
+            let path = cache_path(sym);
+            save_bars(&path, bars, read_splits(&path).as_ref());
             done += 1;
         }
     }
@@ -394,6 +409,9 @@ struct Pit {
 
 const TT: [&str; 5] = ["px > SMA50", "SMA50 > SMA200", "SMA200 rising", "≥30% above 52w low", "within 25% of 52w high"];
 
+/// Shapes he does not list among his setups, kept as extras.
+const EXTRAS: [&str; 3] = ["BURST", "PULLBACK", "HTF"];
+
 fn setups(p: &Pit) -> ([bool; 5], Vec<&'static str>) {
     let above50 = p.sma50.is_some_and(|s| p.px > s);
     let tt = [
@@ -425,9 +443,117 @@ fn setups(p: &Pit) -> ([bool; 5], Vec<&'static str>) {
     (tt, out)
 }
 
+// --- his three setups ------------------------------------------------------------
+// From qullamaggie.com: "3 timeless setups" and "Episodic Pivots". He names the
+// ideas and most of the sizes; numbers marked OURS fill in where he gives none.
+
+/// Leaders: top 2% by gain over 1, 3 or 6 months.
+const LEAD: [(&str, usize); 3] = [("1M", 21), ("3M", 63), ("6M", 126)];
+const LEAD_SHARE: f64 = 0.02;
+/// OURS: a stock that is resting slips off the list, so a base counts if the
+/// stock led at any point in the last two months.
+const LED: usize = 42;
+const EP_GAP: f64 = 0.10;
+const EP_VOLX: f64 = 3.0; // OURS: he says "several times average volume"
+const EP_RECENT: usize = 5; // OURS: sessions an EP stays on the list
+const BIG_ADV: f64 = 200e6; // OURS: dollar volume standing in for "larger cap"
+
+/// Daily columns of one stock; every rule looks only at sessions up to `t`.
+#[derive(Clone, Copy)]
+pub struct Cols<'a> {
+    pub o: &'a [f64],
+    pub h: &'a [f64],
+    pub l: &'a [f64],
+    pub c: &'a [f64],
+    pub v: &'a [f64],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ep {
+    pub gap: f64,
+    pub volx: f64,
+    /// Had not rallied over the 3 and 6 months before: he rates these best.
+    pub flat: bool,
+}
+
+/// Smallest gain that still makes the top 2%.
+fn lead_cut(mut xs: Vec<f64>) -> f64 {
+    if xs.len() < 50 {
+        return f64::INFINITY;
+    }
+    xs.sort_by(|a, b| b.total_cmp(a));
+    xs[((xs.len() as f64 * LEAD_SHARE).round() as usize).max(1) - 1]
+}
+
+impl Cols<'_> {
+    fn gain_over(&self, t: usize, days: usize) -> Option<f64> {
+        let was = self.c[t.checked_sub(days)?];
+        (was > 0.0).then(|| self.c[t] / was - 1.0)
+    }
+
+    pub fn lead_gains(&self, t: usize) -> [Option<f64>; 3] {
+        LEAD.map(|(_, d)| self.gain_over(t, d))
+    }
+
+    /// Average daily range in percent over `a..b` (his ADR formula).
+    fn adr(&self, a: usize, b: usize) -> f64 {
+        mean(&(a..b).map(|i| self.h[i] / self.l[i].max(1e-9)).collect::<Vec<_>>()) * 100.0 - 100.0
+    }
+
+    /// A 30%+ move, then 2 weeks to 2 months of tightening with higher lows on a
+    /// rising 20-day average. BREAKOUT: closed above it today. FLAT TOP: just under.
+    pub fn base(&self, t: usize) -> Option<&'static str> {
+        const LONGEST: usize = 42;
+        const SHORTEST: usize = 10;
+        if t < 2 * LONGEST {
+            return None;
+        }
+        let peak = (t - LONGEST..t).fold(t - LONGEST, |m, i| if self.h[i] > self.h[m] { i } else { m });
+        if t - peak < SHORTEST {
+            return None;
+        }
+        let low = |a: usize, b: usize| fmin(self.l[a..b].iter().copied());
+        let (top, start) = (self.h[peak], low(peak - LONGEST, peak + 1));
+        let mid = peak + 1 + (t - peak - 1) / 2;
+        let (early, late) = (low(peak + 1, mid), low(mid, t));
+        let (wide, tight) = (self.adr(peak + 1, mid), self.adr(mid, t));
+        let ma = |t: usize| mean(&self.c[t - 19..t + 1]);
+        let orderly = early >= top - 0.5 * (top - start); // OURS: gives back at most half
+        if top < 1.3 * start || late <= early || !orderly || tight >= wide || ma(t) <= ma(t - 5) || self.c[t] < ma(t) {
+            return None;
+        }
+        if self.c[t] > top {
+            let expands = self.adr(t, t + 1) > tight;
+            return (self.c[t - 1] <= top && expands).then_some("BREAKOUT");
+        }
+        (self.c[t] >= 0.95 * top).then_some("FLAT TOP") // OURS: within 5%
+    }
+
+    /// Episodic pivot on day `t`: a 10%+ gap on big volume that was not sold off.
+    pub fn ep(&self, t: usize) -> Option<Ep> {
+        let usual = mean(&self.v[t.checked_sub(50)?..t]);
+        let (gap, volx) = (self.o[t] / self.c[t - 1] - 1.0, self.v[t] / usual.max(1.0));
+        if gap < EP_GAP || volx < EP_VOLX || self.c[t] < self.o[t] {
+            return None;
+        }
+        let quiet = |d| self.gain_over(t - 1, d).is_none_or(|g| g < 0.20); // OURS: under 20%
+        Some(Ep { gap, volx, flat: t > 63 && quiet(63) && quiet(126) })
+    }
+
+    /// Parabolic short: stretched 50%+ (300%+ for smaller names) within three
+    /// weeks and up three or more days in a row.
+    pub fn para_short(&self, t: usize, adv_usd: f64) -> bool {
+        if t < 15 || !(t - 2..=t).all(|i| self.c[i] > self.c[i - 1]) {
+            return false;
+        }
+        let run = self.c[t] / fmin(self.c[t - 15..t].iter().copied()).max(1e-9) - 1.0;
+        run >= if adv_usd >= BIG_ADV { 0.5 } else { 3.0 }
+    }
+}
+
 fn bonus(setup: &str) -> f64 {
     match setup {
-        "BREAKOUT" | "HTF" => 100.0,
+        "EP" | "BREAKOUT" | "HTF" => 100.0,
         "BURST" => 85.0,
         "PULLBACK" => 70.0,
         "FLAT TOP" => 60.0,
@@ -446,15 +572,22 @@ pub struct Swing {
     atr: Option<f64>,
     off_hi: Option<f64>,
     adv_usd: f64,
-    pub setups: Vec<&'static str>,
+    adr: Option<f64>,
+    /// Older chart shapes: BURST, PULLBACK and HTF are still shown as extras.
+    pub shapes: Vec<&'static str>,
     tt: [bool; 5],
+    /// Gains over the leader windows, today first, then each session back.
+    lead: Vec<[Option<f64>; 3]>,
+    base: Option<&'static str>,
+    ep: Option<(Ep, usize)>,
+    short: bool,
 }
 
 /// `live` is the streaming price when the name is on the feed.
 pub fn swing(bars: &[Bar], live: Option<f64>) -> Option<Swing> {
     let used: Vec<&Bar> = bars.iter().filter(|b| b.c > 0.0).collect();
     let col = |f: fn(&Bar) -> f64| used.iter().map(|b| f(b)).collect::<Vec<f64>>();
-    let (h, l, c, v) = (col(|b| b.h), col(|b| b.l), col(|b| b.c), col(|b| b.v));
+    let (o, h, l, c, v) = (col(|b| b.o), col(|b| b.h), col(|b| b.l), col(|b| b.c), col(|b| b.v));
     let n = c.len();
     if n < 6 {
         return None;
@@ -495,8 +628,14 @@ pub fn swing(bars: &[Bar], live: Option<f64>) -> Option<Swing> {
             g10: gain(&c, 11),
             g2m: gain(&c, 43),
         };
-        (s.tt, s.setups) = setups(&pit);
-        if !s.setups.is_empty() {
+        (s.tt, s.shapes) = setups(&pit);
+        let k = Cols { o: &o, h: &h, l: &l, c: &c, v: &v };
+        s.adr = Some(rd(k.adr(n - 20, n), 2));
+        s.lead = (0..=LED).map(|d| (n - 1).checked_sub(d).map_or([None; 3], |t| k.lead_gains(t))).collect();
+        s.base = k.base(n - 1);
+        s.ep = (0..EP_RECENT).find_map(|age| Some((k.ep(n - 1 - age)?, age)));
+        s.short = k.para_short(n - 1, adv20 * p);
+        if !s.shapes.is_empty() {
             s.off_hi = Some(rd((p / pit.hi52 - 1.0) * 100.0, 1));
             s.atr = Some(rd(mean(&trs) / p * 100.0, 2));
             s.adv_usd = adv20 * p;
@@ -683,8 +822,12 @@ fn publish(got: &[Row], done: usize, total: usize, failed: usize, hist: &[Value]
     let (pe, dy) = (col(|r| r.f.pe), col(|r| r.f.dy));
     let (g5, rng5) = (col(|r| r.s.g5), col(|r| r.s.rng5));
     let (volx, atr) = (col(|r| r.s.volx), col(|r| r.s.atr));
+    let past = |r: &Row, d: usize, i: usize| r.s.lead.get(d).and_then(|g| g[i]);
+    let cuts: Vec<[f64; 3]> = (0..=LED).map(|d| [0, 1, 2].map(|i| lead_cut(got.iter().filter_map(|r| past(r, d, i)).collect()))).collect();
     struct Scored<'a> {
         r: &'a Row,
+        lead: Vec<&'static str>,
+        tags: Vec<&'static str>,
         p: [Option<f64>; 6], // mom trd low vlq val hi
         score: i64,
         para: i64,
@@ -701,14 +844,19 @@ fn publish(got: &[Row], done: usize, total: usize, failed: usize, hist: &[Value]
             let score = p.iter().zip([0.30, 0.20, 0.10, 0.10, 0.20, 0.10]).map(|(x, w)| w * x.unwrap_or(50.0)).sum();
             // traits that precede big swings: setup, acceleration, tightness,
             // volume expansion, 52-week position, range
-            let tag = r.s.setups.iter().map(|s| bonus(s)).fold(25.0, f64::max);
+            let lead: Vec<_> = LEAD.iter().enumerate().filter(|(i, _)| past(r, 0, *i).is_some_and(|g| g >= cuts[0][*i])).map(|(_, l)| l.0).collect();
+            let led = || (0..=LED).any(|d| (0..3).any(|i| past(r, d, i).is_some_and(|g| g >= cuts[d][i])));
+            let his = [r.s.ep.map(|_| "EP"), r.s.base.filter(|_| led()), r.s.short.then_some("PARA SHORT")];
+            let extras = r.s.shapes.iter().copied().filter(|s| EXTRAS.contains(s));
+            let tags: Vec<_> = his.into_iter().flatten().chain(extras).collect();
+            let tag = tags.iter().map(|s| bonus(s)).fold(25.0, f64::max);
             let para = 0.30 * tag
                 + 0.20 * g5.pct(r.s.g5)
                 + 0.15 * (100.0 - rng5.pct(r.s.rng5))
                 + 0.15 * volx.pct(r.s.volx)
                 + 0.10 * hi.pct(f.hi)
                 + 0.10 * atr.pct(r.s.atr);
-            Scored { r, p, score: ri(score), para: ri(para) }
+            Scored { r, lead, tags, p, score: ri(score), para: ri(para) }
         })
         .collect();
     ranked.sort_by_key(|s| -s.score);
@@ -736,11 +884,13 @@ fn publish(got: &[Row], done: usize, total: usize, failed: usize, hist: &[Value]
         .collect();
     let swing_row = |s: &Scored| {
         let (r, w) = (s.r, &s.r.s);
-        let tagged = !w.setups.is_empty();
+        let tagged = !w.shapes.is_empty();
         let miss: Vec<&str> = TT.iter().zip(w.tt).filter(|(_, ok)| tagged && !ok).map(|(n, _)| *n).take(2).collect();
         let mut o = json!({
             "sym": r.sym, "disp": r.disp, "name": r.name, "onfeed": r.disp.is_some(), "sect": r.sect, "pscore": s.para,
-            "setups": w.setups, "tt": tagged && w.tt.iter().all(|x| *x), "ttMiss": miss,
+            "setups": s.tags, "lead": s.lead, "adrPct": w.adr,
+            "ep": w.ep.map(|(e, age)| json!({"gap": rd(e.gap * 100.0, 1), "volX": rd(e.volx, 1), "flat": e.flat, "age": age})),
+            "tt": tagged && w.tt.iter().all(|x| *x), "ttMiss": miss,
             "g1m": round_opt(w.g1m, 1), "g3m": round_opt(w.g3m, 1), "atrPct": w.atr, "advUsd": ri(w.adv_usd),
             "offHi": w.off_hi, "volX": round_opt(w.volx, 2),
         });
@@ -749,9 +899,11 @@ fn publish(got: &[Row], done: usize, total: usize, failed: usize, hist: &[Value]
         }
         o
     };
-    let mut tagged: Vec<&Scored> = ranked.iter().filter(|s| !s.r.s.setups.is_empty()).collect();
+    let mut tagged: Vec<&Scored> = ranked.iter().filter(|s| !s.tags.is_empty() || !s.lead.is_empty()).collect();
     let g3 = |s: &Scored| s.r.s.g3m.unwrap_or(f64::NEG_INFINITY);
-    tagged.sort_by(|a, b| b.r.s.setups.len().cmp(&a.r.s.setups.len()).then(g3(b).total_cmp(&g3(a))));
+    // his own setups first, then the strongest three months
+    let his = |s: &Scored| s.tags.iter().filter(|t| !EXTRAS.contains(t)).count();
+    tagged.sort_by(|a, b| his(b).cmp(&his(a)).then(g3(b).total_cmp(&g3(a))));
     let mut para: Vec<&Scored> = ranked.iter().collect();
     para.sort_by_key(|s| -s.para);
     let qull = tagged.into_iter().take(400).map(swing_row).collect();
@@ -790,7 +942,12 @@ pub fn start_study(kind: &'static str) {
         *slot = json!({"running": true, "error": null});
     }
     std::thread::spawn(move || {
-        let run = || if kind == "qbt" { event_study(&deep(140)) } else { walk_forward(&deep(390)) };
+        let run = || if kind == "qbt" { {
+                let (series, splits, unknown) = with_splits(deep(140));
+                let mut d = event_study(&series, &splits);
+                d["unverified"] = json!(unknown);
+                d
+            } } else { walk_forward(&deep(390).into_iter().map(|x| x.1).collect::<Vec<_>>()) };
         let mut res = std::panic::catch_unwind(run).unwrap_or_else(|_| json!({"error": "backtest failed — see server log"}));
         res["running"] = json!(false);
         res["finished"] = json!(now());
@@ -814,31 +971,77 @@ pub fn start_study(kind: &'static str) {
 }
 
 /// Every cached name with at least `min` bars.
-fn deep(min: usize) -> Vec<Vec<Bar>> {
+fn deep(min: usize) -> Vec<(PathBuf, Vec<Bar>)> {
     let dir = std::fs::read_dir(data_dir().join("alpha_cache"));
     let paths: Vec<PathBuf> = dir.into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
     let load = |p: &PathBuf| {
         let mut b = read_bars(p, f64::INFINITY).filter(|b| b.len() >= min && b.iter().all(|b| b.c > 0.0))?;
         b.sort_by(|a, b| a.date().cmp(b.date()));
-        Some(b)
+        Some((p.clone(), b))
     };
     par_map(&paths, 4, load).into_iter().flatten().collect()
+}
+
+/// Adjusted history hides what a stock really cost: after enough reverse splits
+/// a 60-cent stock reads as $600,000. Names whose past prices tower over today's
+/// get their split history; those we cannot check are left out and counted.
+fn with_splits(names: Vec<(PathBuf, Vec<Bar>)>) -> (Vec<Vec<Bar>>, Vec<Splits>, usize) {
+    let refused = AtomicBool::new(false);
+    let checked = par_map(&names, 3, |(path, bars)| {
+        let last = bars[bars.len() - 1].c;
+        if !bars.iter().any(|b| b.c >= MIN_PX && b.c > 2.0 * last) {
+            return Some(vec![]);
+        }
+        if let Some(s) = read_splits(path) {
+            return Some(s);
+        }
+        if refused.load(Ordering::Relaxed) {
+            return None;
+        }
+        sleep(0.3); // gentle: once per stock, then it is saved
+        match live::yahoo_splits(&path.file_stem()?.to_str()?.replace('.', "-")) {
+            Ok(s) => {
+                // the scan may have touched the file meanwhile: add to what is there now
+                if let Some(now_saved) = read_bars(path, f64::INFINITY) {
+                    save_bars(path, &now_saved, Some(&s));
+                }
+                Some(s)
+            }
+            Err(e) => {
+                if e.contains("429") {
+                    refused.store(true, Ordering::Relaxed);
+                }
+                None
+            }
+        }
+    });
+    let all = names.len();
+    let (series, splits): (Vec<_>, Vec<_>) = names.into_iter().zip(checked).filter_map(|((_, b), s)| Some((b, s?))).unzip();
+    let unknown = all - series.len();
+    (series, splits, unknown)
 }
 
 /// One name aligned on the shared calendar: days before its first bar are cut,
 /// gaps carry the last bar forward.
 struct Aligned {
     first: usize,
+    o: Vec<f64>,
     h: Vec<f64>,
     l: Vec<f64>,
     c: Vec<f64>,
     v: Vec<f64>,
 }
 
+impl Aligned {
+    fn cols(&self) -> Cols<'_> {
+        Cols { o: &self.o, h: &self.h, l: &self.l, c: &self.c, v: &self.v }
+    }
+}
+
 fn align(series: &[Vec<Bar>]) -> (Vec<String>, Vec<Aligned>) {
     let cal: Vec<String> = series.iter().max_by_key(|s| s.len()).map_or(vec![], |s| s.iter().map(|b| b.date().into()).collect());
     let one = |s: &Vec<Bar>| {
-        let mut a = Aligned { first: cal.len(), h: vec![], l: vec![], c: vec![], v: vec![] };
+        let mut a = Aligned { first: cal.len(), o: vec![], h: vec![], l: vec![], c: vec![], v: vec![] };
         let mut j = 0;
         for (i, d) in cal.iter().enumerate() {
             while j < s.len() && s[j].date() <= d.as_str() {
@@ -847,6 +1050,7 @@ fn align(series: &[Vec<Bar>]) -> (Vec<String>, Vec<Aligned>) {
             if j > 0 {
                 a.first = a.first.min(i);
                 let b = &s[j - 1];
+                a.o.push(b.o);
                 a.h.push(b.h);
                 a.l.push(b.l);
                 a.c.push(b.c);
@@ -975,7 +1179,7 @@ struct Hits {
 
 /// Every past day a setup matched: what happened over the next 5/10/21 sessions,
 /// against every name passing the same gates that day.
-pub fn event_study(series: &[Vec<Bar>]) -> Value {
+pub fn event_study(series: &[Vec<Bar>], splits: &[Splits]) -> Value {
     if series.is_empty() {
         return json!({"error": "no cached bar history to test"});
     }
@@ -985,11 +1189,20 @@ pub fn event_study(series: &[Vec<Bar>]) -> Value {
         return json!({"error": "not enough deep bar history — RESCAN extends coverage"});
     }
     let sums: Vec<(Vec<f64>, Vec<f64>)> = names.iter().map(|a| (prefix(&a.c), prefix(&a.v))).collect();
+    // what one share really cost that day: undo every split that came later
+    let real: Vec<Vec<f64>> = names
+        .iter()
+        .enumerate()
+        .map(|(k, a)| {
+            let later = |day: &String| splits.get(k).into_iter().flatten().filter(|s| s.0 > *day).map(|s| s.1).product::<f64>();
+            a.c.iter().zip(&cal[a.first..]).map(|(c, day)| c * later(day)).collect()
+        })
+        .collect();
     // local index t, tradable price and liquidity
     let gate = |k: usize, t: usize| {
         let (px, pv) = (names[k].c[t], &sums[k].1);
         let w = 20.min(t + 1);
-        px >= MIN_PX && (pv[t + 1] - pv[t + 1 - w]) / w as f64 * px >= MIN_LIQ
+        real[k][t] >= MIN_PX && (pv[t + 1] - pv[t + 1 - w]) / w as f64 * px >= MIN_LIQ
     };
     let fwd = |k: usize, t: usize, w: usize| Some(names[k].c.get(t + w)? / names[k].c[t] - 1.0);
     // same-day equal-weight baselines: (sum, count) at 10 days; (count, +25%) at 21
@@ -1009,8 +1222,19 @@ pub fn event_study(series: &[Vec<Bar>]) -> Value {
             }
         }
     }
+    // who led on each past day, judged only on what was known that day
+    let mut gains = vec![[vec![], vec![], vec![]]; n];
+    for (k, a) in names.iter().enumerate() {
+        for t in (21..a.c.len()).filter(|t| gate(k, *t)) {
+            for (g, all) in a.cols().lead_gains(t).into_iter().zip(&mut gains[a.first + t]) {
+                all.extend(g);
+            }
+        }
+    }
+    let cuts: Vec<[f64; 3]> = gains.into_iter().map(|g| g.map(lead_cut)).collect();
     let mut agg: BTreeMap<&str, Hits> = BTreeMap::new();
     for (k, a) in names.iter().enumerate() {
+        let chart = a.cols();
         let (c, pc, pv) = (&a.c, &sums[k].0, &sums[k].1);
         let (hi252, lo252, hi100) = (roll_max(&a.h, 252), roll_min(&a.l, 252), roll_max(&a.h, 100));
         let (hi5, lo5, lo10) = (roll_max(&a.h, 5), roll_min(&a.l, 5), roll_min(&a.l, 10));
@@ -1037,13 +1261,36 @@ pub fn event_study(series: &[Vec<Bar>]) -> Value {
                 g10: back(10),
                 g2m: back(42),
             };
-            let tags = setups(&pit).1;
+            let mut tags = setups(&pit).1;
+            for s in &mut tags {
+                match *s {
+                    "BREAKOUT" => *s = "OLD BREAKOUT",
+                    "FLAT TOP" => *s = "OLD FLAT TOP",
+                    _ => {}
+                }
+            }
+            let leads = |t: usize| {
+                gate(k, t) && chart.lead_gains(t).iter().zip(cuts[a.first + t]).any(|(g, cut)| g.is_some_and(|g| g >= cut))
+            };
+            if leads(t) {
+                tags.push("LEADERS");
+            }
+            tags.extend(chart.base(t).filter(|_| (0..=LED.min(t)).any(|d| leads(t - d))));
+            if let Some(e) = chart.ep(t) {
+                tags.push("EP");
+                if e.flat {
+                    tags.push("EP FLAT");
+                }
+            }
+            let adv = avg(pv, 20, t + 1).unwrap_or(0.0) * c[t];
+            if chart.para_short(t, adv) {
+                tags.push("PARA SHORT");
+            }
             if tags.is_empty() {
                 continue;
             }
             let (f5, f10, f21) = (fwd(k, t, 5), fwd(k, t, 10), fwd(k, t, 21));
-            let any = f21.map(|_| "ANY"); // pooled bucket
-            for s in tags.into_iter().chain(any) {
+            for s in tags {
                 let h = agg.entry(s).or_default();
                 h.n += 1;
                 h.fw5.extend(f5);

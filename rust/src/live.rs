@@ -689,6 +689,22 @@ pub fn yahoo(ticker: &str, range: &str, interval: &str) -> Res<Vec<Bar>> {
     }
 }
 
+/// Every split of the last five years as (date, new shares per old share).
+pub fn yahoo_splits(ticker: &str) -> Res<Vec<(String, f64)>> {
+    let url = format!("https://query1.finance.yahoo.com/v8/finance/chart/{}?range=5y&interval=3mo&events=split", quote_url(ticker));
+    let d = http_json(&url, 10)?;
+    let r = &d["chart"]["result"][0];
+    if !r["meta"].is_object() {
+        return Err("yahoo: no chart".into());
+    }
+    let one = |e: &Value| {
+        let at = chrono::DateTime::from_timestamp(gf(e, "date")? as i64, 0)?;
+        let ratio = gf(e, "numerator")? / gf(e, "denominator").filter(|d| *d > 0.0)?;
+        Some((at.date_naive().to_string(), ratio))
+    };
+    Ok(r["events"]["splits"].as_object().into_iter().flatten().filter_map(|(_, e)| one(e)).collect())
+}
+
 fn yahoo_fetch(ticker: &str, range: &str, interval: &str) -> Result<Vec<Bar>, HttpErr> {
     let bad = |m: &str| HttpErr { status: None, msg: m.into() };
     let (agent, crumb) = yahoo_session().ok_or_else(|| bad("yahoo: no session"))?;

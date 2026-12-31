@@ -1,4 +1,4 @@
-use crate::alpha::{event_study, factors, roll_max, session_before, swing, top_up, walk_forward, Ranker};
+use crate::alpha::{event_study, Cols, factors, roll_max, session_before, swing, top_up, walk_forward, Ranker};
 use crate::filings::*;
 use crate::live::{parse_cnbc, parse_fomc, parse_rss, Breaker, Quote};
 use crate::market::{Bar, Market};
@@ -363,10 +363,80 @@ fn scanner_matches_golden_answers() {
         json!([f.mom, f.trd, f.vol, f.vlq, f.hi, f.fwd, f.adv_usd])
     }).collect();
     close(&want["factors"], &json!(fs), "factors");
-    let tags: Vec<Value> = series.iter().map(|b| json!(swing(b, None).unwrap().setups)).collect();
+    let tags: Vec<Value> = series.iter().map(|b| json!(swing(b, None).unwrap().shapes)).collect();
     close(&want["setups"], &json!(tags), "setups");
     close(&want["walk"], &walk_forward(&series), "walk");
-    close(&want["events"], &event_study(&series), "events");
+    // the old rules live on in the study under their own names
+    let got = event_study(&series, &[]);
+    for (was, is) in [("BREAKOUT", "OLD BREAKOUT"), ("FLAT TOP", "OLD FLAT TOP"), ("BURST", "BURST"), ("PULLBACK", "PULLBACK"), ("HTF", "HTF")] {
+        close(&want["events"]["setups"][was], &got["setups"][is], is);
+    }
+}
+
+/// A penny stock that later reverse-split must not pass as a $60 stock.
+#[test]
+fn study_prices_undo_later_splits() {
+    let mut day = iso("2025-01-01").unwrap();
+    let bars: Vec<Bar> = (0..200).map(|i| {
+        day = add_days(day, 1);
+        let c = if i % 60 == 59 { 90.0 } else { 60.0 };
+        Bar::day(day, if i % 60 == 59 { 72.0 } else { c }, c, c, c, if i % 60 == 59 { 9e6 } else { 1e6 })
+    }).collect();
+    let hits = |splits: &[Vec<(String, f64)>]| gf(&event_study(&[bars.clone()], splits)["setups"]["EP"], "n").unwrap_or(0.0);
+    assert!(hits(&[]) > 0.0);
+    assert_eq!(hits(&[vec![("2026-06-01".into(), 0.01)]]), 0.0); // 1-for-100 later: really 60 cents
+    assert!(hits(&[vec![("2024-06-01".into(), 0.01)]]) > 0.0); // before the chart begins: no effect
+}
+
+/// His three setups, each on a chart drawn to match and on ones that do not.
+#[test]
+fn his_setups_match_their_descriptions() {
+    // flat, then +60% in 3 weeks, then `days` of tightening with rising lows
+    let draw = |days: usize| {
+        let mut c: Vec<f64> = vec![10.0; 80];
+        (1..=15).for_each(|i| c.push(10.0 + 0.4 * i as f64));
+        (0..days).for_each(|i| c.push(15.0 + 0.8 * i as f64 / days as f64));
+        let w: Vec<f64> = (0..c.len()).map(|i| if i < 95 { 0.02 } else { 0.03 - 0.02 * (i - 95) as f64 / days as f64 }).collect();
+        let h: Vec<f64> = c.iter().zip(&w).map(|(c, w)| c * (1.0 + w)).collect();
+        let l: Vec<f64> = c.iter().zip(&w).map(|(c, w)| c * (1.0 - w)).collect();
+        (c.clone(), h, l, c, vec![1e6; 95 + days])
+    };
+    type Chart = (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>);
+    fn cols(x: &Chart) -> (Cols<'_>, usize) {
+        (Cols { o: &x.0, h: &x.1, l: &x.2, c: &x.3, v: &x.4 }, x.3.len() - 1)
+    }
+    let add = |x: &Chart, o: f64, h: f64, l: f64, c: f64, v: f64| {
+        let mut y = x.clone();
+        (y.0.push(o), y.1.push(h), y.2.push(l), y.3.push(c), y.4.push(v));
+        y
+    };
+    let base = |x: &Chart| { let (k, t) = cols(x); k.base(t) };
+    let flat = draw(20);
+    assert_eq!(base(&flat), Some("FLAT TOP"));
+    assert_eq!(base(&add(&flat, 15.9, 17.5, 15.8, 17.3, 3e6)), Some("BREAKOUT"));
+    assert_eq!(base(&draw(6)), None); // under two weeks
+    assert_eq!(base(&add(&flat, 15.0, 15.0, 12.0, 12.2, 3e6)), None); // broke down
+    let mut quiet = flat.clone();
+    quiet.2.iter_mut().take(95).for_each(|l| *l = 14.0); // no big move before it
+    assert_eq!(base(&quiet), None);
+
+    let still: Chart = { let c = vec![20.0; 150]; (c.clone(), c.clone(), c.clone(), c, vec![1e6; 150]) };
+    let ep = |x: &Chart| { let (k, t) = cols(x); k.ep(t) };
+    let hit = ep(&add(&still, 23.0, 25.0, 22.8, 24.5, 6e6)).unwrap();
+    assert!((hit.gap - 0.15).abs() < 1e-9 && hit.volx == 6.0 && hit.flat);
+    assert_eq!(ep(&add(&still, 21.0, 25.0, 20.8, 24.5, 6e6)), None); // 5% gap
+    assert_eq!(ep(&add(&still, 23.0, 25.0, 22.8, 24.5, 2e6)), None); // ordinary volume
+    assert_eq!(ep(&add(&still, 23.0, 23.5, 20.1, 20.5, 6e6)), None); // sold off
+
+    let mut up = still.clone();
+    for c in [24.0, 28.0, 32.0] {
+        up = add(&up, c, c, c, c, 5e6);
+    }
+    let (k, t) = cols(&up);
+    assert!(k.para_short(t, 1e9) && !k.para_short(t, 5e7)); // +60%: enough for a big name only
+    let red = add(&up, 31.0, 31.0, 31.0, 31.0, 5e6);
+    let (k, t) = cols(&red);
+    assert!(!k.para_short(t, 1e9)); // the streak is over
 }
 
 /// Raw bytes in, whole response out, over a real socket.
