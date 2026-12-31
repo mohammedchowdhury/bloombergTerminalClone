@@ -58,7 +58,7 @@ function stdev(vals, n) {
     let s = 0;
     for (let j = i - n + 1; j <= i; j++) s += vals[j] * vals[j];
     const mean = vals.slice(i - n + 1, i + 1).reduce((a, b) => a + b, 0) / n;
-    out[i] = Math.sqrt(s / n - mean * mean);
+    out[i] = Math.sqrt(Math.max(s / n - mean * mean, 0));   // rounding can dip below 0
   }
   return out;
 }
@@ -183,9 +183,10 @@ export function makeChart(canvas) {
     const studyH = rsiH + (rsiH ? 6 : 0) + macdH + (macdH ? 6 : 0) + stochH + (stochH ? 6 : 0);
     const pH = H - XB - volH - studyH;
     const volY = H - XB - studyH;
-    const stochY = volY - (stochH ? stochH + 6 : 0);
-    const rsiY = stochY - (rsiH ? rsiH + 6 : 0);
-    const macdY = H - XB - macdH;
+    // study panes stack downward from the volume baseline, never over the price
+    const stochY = volY + 6;
+    const rsiY = stochY + (stochH ? stochH + 6 : 0);
+    const macdY = rsiY + (rsiH ? rsiH + 6 : 0);
 
     const closes = bars.map(b => b[4]);
     let lo = Infinity, hi = -Infinity;
@@ -251,9 +252,10 @@ export function makeChart(canvas) {
       }
     }
     const useLog = state.log && lo > 0;
-    const padY = (hi - lo) * 0.07 || 1;
-    lo -= padY; hi += padY;
+    // pad in the scale's own units: a linear pad can push a log axis below zero
     if (useLog) { lo = Math.log10(lo); hi = Math.log10(hi); }
+    const padY = (hi - lo) * 0.07 || (useLog ? 0.01 : 1);
+    lo -= padY; hi += padY;
 
     const X = i => PADL + (i + 0.5) * bw;
     const Y = useLog
@@ -313,18 +315,18 @@ export function makeChart(canvas) {
 
     // ---- ATR bands (price overlay) ----
     if (state.atr) {
-      const band = (off, dir) => {
+      const band = dir => {
         g.strokeStyle = 'rgba(255,214,10,.35)'; g.beginPath();
         let started = false;
         for (let i = 0; i < n; i++) {
           if (atr[i] == null) { started = false; continue; }
-          const v = bars[i][4] + dir * off;
+          const v = bars[i][4] + dir * atr[i];
           started ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v));
           started = true;
         }
         g.stroke();
       };
-      band(atr, 1); band(atr, -1);
+      band(1); band(-1);
     }
 
     // ---- VWAP (intraday anchor) ----
@@ -522,7 +524,10 @@ export function makeChart(canvas) {
     if (state.macd) {
       const m = macdCalc(closes);
       const vals = [];
-      for (let i = 0; i < n; i++) { vals.push(m.line[i], m.sig[i], m.line[i] - m.sig[i]); }
+      for (let i = 0; i < n; i++) {
+        vals.push(m.line[i]);
+        if (m.sig[i] != null) vals.push(m.sig[i], m.line[i] - m.sig[i]);
+      }
       let mlo = Math.min(...vals), mhi = Math.max(...vals);
       const pad = (mhi - mlo) * 0.1 || 1;
       mlo -= pad; mhi += pad;

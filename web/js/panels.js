@@ -19,12 +19,13 @@ export function addWatch(syms) {
 // apps that grow/shrink their own watch set (watchlist add/remove) call this
 // so the SSE stream follows without waiting for a full panel re-render
 export function refreshWatch() {
-  const u = new Set(EXTRA);
+  const u = new Set();       // panels first: the server caps the list from the end
   for (const p of slots) {
     if (p && p.handle && Array.isArray(p.handle.watch)) {
       for (const s of p.handle.watch) u.add(s);
     }
   }
+  for (const s of EXTRA) u.add(s);
   subscribe([...u]);
 }
 

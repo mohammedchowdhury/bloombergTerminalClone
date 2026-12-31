@@ -1,0 +1,331 @@
+use crate::alpha::{event_study, factors, roll_max, swing, walk_forward, Ranker};
+use crate::filings::*;
+use crate::live::{parse_cnbc, parse_fomc, parse_rss, Breaker, Quote};
+use crate::market::{Bar, Market, Mode};
+use crate::server::{disk_file, parse_query, Request};
+use crate::util::*;
+use crate::{bonds, desk, feeds, hub, options};
+use std::collections::HashMap;
+
+fn quote(last: f64, prev: f64) -> Quote {
+    Quote { last, prev: Some(prev), ..Default::default() }
+}
+
+#[test]
+fn rng_and_rounding_match_cpython() {
+    let mut r = PyRandom::new(2026);
+    assert_eq!((r.random(), r.randint(1, 100)), include!("../data/rng_2026.in"));
+    assert_eq!((rd(2.675, 2), rd(0.5, 0), ri(2.5), ri(3.5)), (2.67, 0.0, 2, 4));
+    assert_eq!((commas(1234567.891, 2), commas(-999.0, 0)), ("1,234,567.89".into(), "-999".into()));
+}
+
+#[test]
+fn money_keeps_its_sign() {
+    for (s, v) in [("-0.74%", -0.74), ("($0.05)", -0.05), ("$-0.05", -0.05), ("-$0.05", -0.05), ("$3,318", 3318.0)] {
+        assert_eq!(money(&json!(s)), Some(v), "{s}");
+    }
+    assert_eq!((money(&json!("N/A")), money(&json!(1.5)), money(&Value::Null)), (None, Some(1.5), None));
+}
+
+#[test]
+fn live_only_shows_nothing_simulated() {
+    let mut m = Market::new(Mode::Live);
+    assert!(m.quote("AAPL US Equity").is_none());
+    assert!(m.quote("T 4.0 08/34 Govt").is_none()); // curve leg not real yet
+    assert!(m.ensure_cross("AUD", "JPY").is_none());
+    assert_eq!(desk::mbs_from(&mut m)["rows"], json!([]));
+    let w = desk::wirp_from(&mut m);
+    assert!(rows(&w, "meetings").iter().all(|x| x["p_cut25"].is_null() && x["bank"] == "FED"));
+    m.apply_quote("AAPL US Equity", &quote(200.0, 198.0));
+    let q = m.quote("AAPL US Equity").unwrap();
+    assert_eq!((&q["px"], &q["chg"]), (&json!(200.0), &json!(2.0)));
+    assert!(["bid", "ask", "vwap", "yhigh", "eps"].iter().all(|k| q[*k].is_null()));
+    let before = m.uni["AAPL US Equity"].ts;
+    m.tick();
+    assert_eq!(m.uni["AAPL US Equity"].ts, before);
+}
+
+#[test]
+fn quotes_adopt_roll_over_and_keep_extremes() {
+    let mut m = Market::new(Mode::Live);
+    let s = "USGG2YR Index";
+    m.apply_quote(s, &quote(4.852, 4.839)); // no open/high/low in the feed
+    let i = &m.uni[s];
+    assert_eq!((i.open, i.high, i.low), (4.852, 4.852, 4.852));
+    let k = "KO US Equity";
+    let q = Quote { open: Some(69.5), high: Some(70.5), low: Some(69.2), vol: Some(10.0), ..quote(70.0, 69.0) };
+    m.apply_quote(k, &q);
+    m.apply_quote(k, &Quote { high: Some(72.0), low: Some(68.0), ..q.clone() }); // between polls
+    assert_eq!((m.uni[k].high, m.uni[k].low), (72.0, 68.0));
+    m.apply_quote(k, &Quote { prev: Some(70.0), high: Some(70.2), low: Some(69.9), ..q }); // a new day
+    assert_eq!((m.uni[k].prev_close, m.uni[k].high, m.uni[k].low), (70.0, 70.2, 69.9));
+}
+
+#[test]
+fn cross_change_comes_from_its_legs() {
+    let mut m = Market::new(Mode::Live);
+    m.apply_quote("AUDUSD Curncy", &quote(0.66, 0.65));
+    m.apply_quote("USDJPY Curncy", &quote(150.0, 148.0));
+    let s = m.ensure_cross("AUD", "JPY").unwrap();
+    let c = &m.uni[&s];
+    assert_eq!((c.px, c.prev_close, c.source), (99.0, 96.2, "calc"));
+    assert!(m.ensure_cross("AUD", "ZZZ").is_none());
+}
+
+#[test]
+fn bond_change_follows_the_curve() {
+    let mut m = Market::new(Mode::Live);
+    let q = Quote { high: Some(4.12), low: Some(3.99), open: Some(4.0), ..quote(4.10, 4.00) };
+    m.apply_quote("USGG10YR Index", &q);
+    let b = m.quote("T 4.0 08/34 Govt").unwrap();
+    let f = |k| gf(&b, k).unwrap();
+    assert_eq!(f("yld_chg_bp"), 10.0);
+    assert!(f("chg") < 0.0 && f("low") < f("px") && f("px") < f("prev_close") && f("prev_close") < f("high"));
+}
+
+#[test]
+fn bond_and_option_math() {
+    let t = iso("2026-01-15").unwrap();
+    let sched = bonds::schedule(iso("2036-01-15").unwrap(), t);
+    let p = bonds::price(0.05, 5.0, &sched, t);
+    assert!((p.dirty - 100.0).abs() < 0.02 && p.accrued.abs() < 1e-9);
+    let [c, ..] = options::bs(100.0, 95.0, 0.5, 0.04, 0.3, true);
+    let [p, ..] = options::bs(100.0, 95.0, 0.5, 0.04, 0.3, false);
+    assert!((c - p - (100.0 - 95.0 * (-0.02f64).exp())).abs() < 1e-10); // put-call parity
+}
+
+#[test]
+fn restored_symbols_skip_junk() {
+    let mut m = Market::new(Mode::Live);
+    let bad = json!({"JUNK": 1, "AAAA Index": {"px": 1}, "TOOLONGX US Equity": {}, "OK US Equity": {"px": "x"}, "Z US Equity": {"px": -1}});
+    for v in [json!(null), json!([]), json!("x"), bad] {
+        assert_eq!(m.restore_discovered(&v), 0);
+    }
+    assert_eq!(m.restore_discovered(&json!({"BRK-B US Equity": {"name": "Berkshire", "px": 480, "feed": "BRK.B"}})), 1);
+    assert_eq!(m.cnbc["BRK-B US Equity"], "BRK.B");
+}
+
+#[test]
+fn cnbc_rows_and_share_class_alias() {
+    let d = json!({"FormattedQuoteResult": {"FormattedQuote": {"symbol": "BRK.B", "last": "480.10", "change": "+1",
+        "previous_day_closing": "479.00", "volume": "1,234", "mktcapView": "1.04T", "ExtendedMktQuote": {"last": "$481.00", "change": "+0.9"}}}});
+    let mut out = HashMap::new();
+    parse_cnbc(&d, &["BRK-B".into()], &mut out);
+    let q = &out["BRK-B"];
+    assert_eq!((q.last, q.prev, q.vol, q.cap), (480.10, Some(479.0), Some(1234.0), Some(1.04e12)));
+    assert_eq!(q.ext, Some((481.0, "+0.9".into())));
+}
+
+#[test]
+fn fomc_page() {
+    let row = |m: &str, d: &str, x: &str| {
+        format!(r#"<div class="row fomc-meeting" "><div class="fomc-meeting__month"><strong>{m}</strong></div><div class="fomc-meeting__date">{d}</div><p>{x}</p></div>"#)
+    };
+    let html = ["<h4>2027 FOMC Meetings</h4>".to_string(), row("January", "26-27", ""), row("Apr/May", "30-1*", ""),
+        row("October", "26-27", "Monetary Policy Strategy Meeting"), row("August", "22 (notation vote)", "")].concat();
+    let got: Vec<String> = parse_fomc(&html).iter().map(|d| d.to_string()).collect();
+    assert_eq!(got, ["2027-01-27", "2027-05-01"]);
+}
+
+#[test]
+fn breaker_opens_after_repeated_stalls() {
+    let mut b = Breaker::default();
+    (1..Breaker::LIMIT).for_each(|_| b.note(false));
+    b.note(true); // one answer resets the count
+    (1..Breaker::LIMIT).for_each(|_| b.note(false));
+    assert!(!b.is_open());
+    b.note(false);
+    assert!(b.is_open());
+    b.note(true); // a request already in flight got through
+    assert!(!b.is_open());
+}
+
+#[test]
+fn rss_refuses_entities() {
+    let ok = "<rss><channel><title>x</title><item><title>Fed holds, bonds rally</title><source>Reuters Business</source><link>http://a</link><pubDate>Wed, 30 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>";
+    let got = parse_rss(ok, "CNBC", 5).unwrap();
+    assert_eq!((got.len(), &got[0]["source"], &got[0]["category"]), (1, &json!("Reuters Busi"), &json!("RATES")));
+    assert_eq!(got[0]["ts"], 1798632000);
+    assert!(parse_rss("<!DOCTYPE r [<!ENTITY a \"b\">]><r>&a;</r>", "", 5).is_err());
+}
+
+#[test]
+fn fred_yoy_and_sahm() {
+    let obs: feeds::Obs = (1..24).filter(|m| *m != 10)
+        .map(|m| (format!("{}-{:02}-01", 2025 + (m - 1) / 12, (m - 1) % 12 + 1), 100.0 + m as f64)).collect();
+    assert!((feeds::yoy(&obs).unwrap() - (123.0 / 111.0 - 1.0) * 100.0).abs() < 1e-9);
+    assert_eq!(feeds::yoy(&obs[..obs.len() - 1].to_vec()), None); // year-ago month never published
+    let u = [vec![4.0; 6], vec![3.7], vec![4.0; 6], vec![4.2; 3]].concat();
+    assert_eq!(feeds::sahm(&u), (Some(0.30), false));
+    assert_eq!(feeds::parse_fred("observation_date,X\n2026-01-01,4.3\n2026-02-01,.\n").len(), 1);
+}
+
+#[test]
+fn calendar_session_codes() {
+    let r = feeds::calendar_row("earnings", "2027-01-14", &json!({"symbol": "jpm", "time": "time-pre-market", "epsForecast": "($0.05)", "noOfEsts": "n/a"}));
+    assert_eq!((&r["time"], &r["eps_est"], &r["n_ests"], &r["symbol"]), (&json!("BMO"), &json!(-0.05), &json!(0), &json!("JPM")));
+}
+
+#[test]
+fn ptr_text() {
+    let text = "SP Amazon.com, Inc. - Common Stock\n(AMZN) [ST]\nS (partial) 12/24/2025 12/24/2025 $1,000,001 -\n$5,000,000\n\
+        F\0\0 S\0\0: New\nD\0\0: Sold 20,000 shares.\nSP Apple Inc. - Common Stock (AAPL)\n[ST] S (partial) 12/24/2025 12/24/2025 $5,000,001 -\n$25,000,000\n\
+        F S: New\nSP NVIDIA Corporation - Common Stock\n(NVDA) [OP]\nP 07/24/202607/24/2026$1,000,001 - $5,000,000\n\
+        SP A Municipal Bond [GS] P 01/16/2026 01/16/2026 $1,001 - $15,000\nDigitally Signed: Hon. X , 01/23/2026\n";
+    let t = parse_ptr(text);
+    let got: Vec<_> = t.iter().map(|t| (t.ticker.as_deref().unwrap_or(""), t.txtype, t.min, t.max)).collect();
+    assert_eq!(got, [("AMZN", "SELL", 1000001, 5000000), ("AAPL", "SELL", 5000001, 25000000), ("NVDA", "BUY", 1000001, 5000000)]);
+    assert_eq!((t[0].desc.as_str(), t[0].asset.as_str(), t[0].member.as_str()), ("Sold 20,000 shares.", "Amazon.com, Inc. - Common Stock", "Hon. X"));
+}
+
+#[test]
+fn exchange_is_not_a_sale() {
+    let mut t = parse_ptr("SP Acme Corp (ACME) [ST] P 01/16/2026 01/16/2026 $1 - $3\nSP Acme Corp (ACME) [ST] E 01/16/2026 01/16/2026 $1 - $3\n");
+    t.iter_mut().for_each(|t| t.tx_date = today());
+    let r = &top_bought(&t, 90)[0];
+    assert_eq!((&r["buys"], &r["sells"], &r["buyers"], &r["net"]), (&json!(1), &json!(0), &json!(1), &json!(1)));
+}
+
+#[test]
+fn form4_iso_dates_and_words() {
+    let xml = "<ownershipDocument><issuer><issuerName>ACME</issuerName><issuerTradingSymbol>ACM</issuerTradingSymbol></issuer>\
+        <reportingOwner><reportingOwnerId><rptOwnerName>DOE J</rptOwnerName></reportingOwnerId><reportingOwnerRelationship><isDirector>true</isDirector></reportingOwnerRelationship></reportingOwner>\
+        <nonDerivativeTable><nonDerivativeTransaction><transactionDate><value>2026-07-24</value></transactionDate><transactionCoding><transactionCode>P</transactionCode></transactionCoding>\
+        <transactionAmounts><transactionShares><value>100</value></transactionShares><transactionPricePerShare><value>12.5</value></transactionPricePerShare>\
+        <transactionAcquiredDisposedCode><value>A</value></transactionAcquiredDisposedCode></transactionAmounts></nonDerivativeTransaction></nonDerivativeTable></ownershipDocument>";
+    let f = parse_form4(xml).unwrap();
+    assert_eq!((f.role.as_str(), f.owner.as_str(), f.ticker.as_str()), ("Director", "DOE J", "ACM"));
+    assert_eq!(f.buys, [(100.0, Some(12.5), iso("2026-07-24"))]);
+    assert!(parse_form4(&xml.replace(">P<", ">S<")).is_none());
+}
+
+#[test]
+fn holdings_keep_options_apart() {
+    let row = |cusip: &str, v: i32, n: i32, pc: &str| format!("<n1:infoTable><n1:nameOfIssuer>{cusip}</n1:nameOfIssuer><n1:titleOfClass>COM</n1:titleOfClass><n1:cusip>{cusip}</n1:cusip><n1:value>{v}</n1:value><n1:shrsOrPrnAmt><n1:sshPrnamt>{n}</n1:sshPrnamt></n1:shrsOrPrnAmt>{pc}</n1:infoTable>");
+    let doc = |r: String| parse_infotable(&format!("<n1:informationTable xmlns:n1=\"x\">{r}</n1:informationTable>")).unwrap();
+    let new = doc(row("A", 100, 10, "") + &row("A", 900, 90, "<n1:putCall>Put</n1:putCall>") + &row("B", 50, 5, ""));
+    assert_eq!((new.len(), new["A"].shares, new["A|PUT"].option), (3, 10.0, true));
+    let old = doc(row("A", 80, 20, "") + &row("C", 70, 7, ""));
+    let tags: Vec<Value> = diff_positions(&new, &old).iter().map(|r| r["tag"].clone()).collect();
+    assert_eq!(tags, ["NEW", "TRIMMED", "EXITED", "NEW"]);
+    assert_eq!(norm_name("Taiwan Semiconductor Mfg Co Ltd"), "TAIWAN SEMICONDUCTOR MANUFACTURING");
+}
+
+#[test]
+fn alerts() {
+    let a = json!({"id": 1, "symbol": "X", "op": "%", "px": 5.0, "ref": 100.0});
+    assert!(hub::valid_alert(&a) && hub::alert_hit(&a, 94.9) && !hub::alert_hit(&a, 104.0));
+    for bad in [json!(7), json!({"id": 2}), json!({"id": 1, "symbol": "X", "op": "%", "px": 5}), json!({"id": 1, "symbol": "X", "op": ">", "px": "5"})] {
+        assert!(!hub::valid_alert(&bad), "{bad}");
+    }
+}
+
+#[test]
+fn stream_sends_only_changes() {
+    let sym = "MSFT US Equity".to_string();
+    crate::market::market().apply_quote(&sym, &quote(500.0, 499.0));
+    let (id, rx) = hub::register(&[sym.clone(), "NOPE".into()]);
+    hub::push_quotes();
+    assert!(rx.try_recv().unwrap().contains("500.0"));
+    hub::push_quotes();
+    assert!(rx.try_recv().is_err()); // nothing moved
+    crate::market::market().apply_quote(&sym, &quote(501.0, 499.0));
+    hub::push_quotes();
+    assert!(rx.try_recv().unwrap().contains("501.0"));
+    hub::unregister(id);
+}
+
+fn request(path: &str, headers: &[(&str, &str)]) -> Request {
+    let headers = headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let (p, q) = path.split_once('?').unwrap_or((path, ""));
+    Request { method: "GET".into(), path: p.into(), query: parse_query(q), headers }
+}
+
+#[test]
+fn request_checks() {
+    let host = ("host", "localhost:8337");
+    for h in ["localhost:8337", "127.0.0.1", "[::1]:8337"] {
+        assert!(request("/", &[("host", h)]).local_host(), "{h}");
+    }
+    for h in ["evil.example", "localhost.evil.example", ""] {
+        assert!(!request("/", &[("host", h)]).local_host(), "{h}");
+    }
+    assert!(request("/", &[host]).same_origin() && request("/", &[host, ("origin", "http://localhost:8337")]).same_origin());
+    for bad in [("sec-fetch-site", "cross-site"), ("sec-fetch-site", "same-site"), ("origin", "https://evil.example"), ("origin", "null")] {
+        assert!(!request("/", &[host, bad]).same_origin(), "{bad:?}");
+    }
+    assert!(request("/api/alerts/add?x=1", &[]).mutates() && request("/api/qull/backtest?go=1", &[]).mutates());
+    assert!(!request("/api/qull/backtest", &[]).mutates() && !request("/api/alerts", &[]).mutates());
+    let q = parse_query("a=1+2%20%3E&b=&a=9&c=%zz");
+    assert_eq!((q["a"].as_str(), q.get("b"), q["c"].as_str()), ("1 2 >", None, "%zz"));
+}
+
+#[test]
+fn static_files_stay_inside_web() {
+    let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../web");
+    assert!(disk_file(&web, "index.html").is_ok() && disk_file(&web, "js/main.js").is_ok());
+    assert_eq!(disk_file(&web, "../README.md"), Err(403));
+    assert_eq!(disk_file(&web, "nope.js"), Err(404));
+}
+
+#[test]
+fn scanner_pieces() {
+    let r = Ranker::new([Some(1.0), None, Some(2.0), Some(2.0), Some(f64::NAN)]);
+    assert_eq!((r.pct(Some(1.0)), r.pct(Some(2.0)), r.pct(None)), (0.0, 33.0, 50.0));
+    assert_eq!(roll_max(&[3.0, 1.0, 2.0, 5.0, 4.0, 1.0], 2), [3.0, 3.0, 2.0, 5.0, 5.0, 4.0]);
+}
+
+fn close(a: &Value, b: &Value, path: &str) {
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            for (k, v) in x {
+                close(v, y.get(k).unwrap_or(&Value::Null), &format!("{path}.{k}"));
+            }
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            assert_eq!(x.len(), y.len(), "{path}");
+            x.iter().zip(y).enumerate().for_each(|(i, (x, y))| close(x, y, &format!("{path}[{i}]")));
+        }
+        (Value::Number(x), Value::Number(y)) => {
+            let (x, y) = (x.as_f64().unwrap(), y.as_f64().unwrap());
+            assert!((x - y).abs() <= 1e-9 * x.abs().max(1.0), "{path}: {x} != {y}");
+        }
+        _ => assert_eq!(a, b, "{path}"),
+    }
+}
+
+/// Factors, setups and both backtests over 60 synthetic names. The expected
+/// values came from the independent Python implementation this server replaced.
+#[test]
+fn scanner_matches_golden_answers() {
+    let want: Value = serde_json::from_str(include_str!("../data/scan_golden.json")).unwrap();
+    let mut days = vec![];
+    let mut d = iso("2024-11-01").unwrap();
+    while days.len() < 520 {
+        if !weekend(d) {
+            days.push(d);
+        }
+        d = add_days(d, 1);
+    }
+    let mut r = PyRandom::new(11);
+    let series: Vec<Vec<Bar>> = (0..60).map(|_| {
+        let (mut px, drift, vol) = (r.uniform(8.0, 300.0), r.uniform(-0.001, 0.004), r.uniform(0.008, 0.05));
+        days.iter().map(|d| {
+            let o = px;
+            px = (px * (1.0 + r.gauss(drift, vol))).max(0.5);
+            let h = o.max(px) * (1.0 + r.random() * vol / 2.0);
+            let l = o.min(px) * (1.0 - r.random() * vol / 2.0);
+            Bar::day(d, o, h, l, px, r.randint(500_000, 9_000_000) as f64)
+        }).collect()
+    }).collect();
+    close(&want["last_bar"], &series[59][519].json(), "last_bar");
+    let fs: Vec<Value> = series[..8].iter().map(|b| {
+        let f = factors(b, Some(20.0), Some(1.0)).unwrap();
+        json!([f.mom, f.trd, f.vol, f.vlq, f.hi, f.fwd, f.adv_usd])
+    }).collect();
+    close(&want["factors"], &json!(fs), "factors");
+    let tags: Vec<Value> = series.iter().map(|b| json!(swing(b, None).unwrap().setups)).collect();
+    close(&want["setups"], &json!(tags), "setups");
+    close(&want["walk"], &walk_forward(&series), "walk");
+    close(&want["events"], &event_study(&series), "events");
+}

@@ -1,13 +1,13 @@
 #!/bin/sh
 # Double-click: safely stop the Bloomberg Terminal server.
-# Only kills a process that really is this project's server (server/app.py) —
+# Only kills a process that really is this project's server (bloomterm) —
 # anything else on the port is reported and left alone.
 
 PORT="${PORT:-8337}"
 RUN_DIR="$HOME/.bloombergterminal"
 PIDFILE="$RUN_DIR/server.pid"
 
-is_ours() { ps -p "$1" -o command= 2>/dev/null | grep -q "server/app\.py"; }
+is_ours() { ps -p "$1" -o command= 2>/dev/null | grep -q "/bloomterm$"; }
 
 stop_pid() {  # graceful SIGTERM, escalate to SIGKILL only if it won't go down
   kill -TERM "$1" 2>/dev/null

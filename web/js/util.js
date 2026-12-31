@@ -113,7 +113,8 @@ export function downloadCSV(name, rows) {
   const csv = rows.map(r => r.map(v => {
     let s = String(v ?? '');
     // formula injection: a leading =+-@ executes as a formula in Excel
-    if (/^[=+\-@]/.test(s)) s = "'" + s;
+    // (plain signed numbers are safe, and quoting them exported losses as text)
+    if (/^[=+\-@]/.test(s) && !/^[+-][\d.,]+%?$/.test(s)) s = "'" + s;
     return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }).join(',')).join('\n');
   const a = document.createElement('a');
@@ -121,6 +122,17 @@ export function downloadCSV(name, rows) {
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+// Closing prices of several bar series on the dates they all share. Lining
+// series up by position compares different days as soon as calendars differ
+// (crypto trades weekends, Tokyo and New York keep different holidays).
+export function alignCloses(series) {
+  const day = t => (typeof t === 'number' ? new Date(t * 1000).toISOString().slice(0, 10) : t);
+  const maps = series.map(bars => new Map((bars || []).map(b => [day(b[0]), b[4]])));
+  if (!maps.length) return [];
+  const dates = [...maps[0].keys()].filter(d => maps.every(m => m.has(d))).sort();
+  return maps.map(m => dates.map(d => m.get(d)));
 }
 
 export function cssVar(name, fallback = '') {

@@ -1,7 +1,7 @@
 // Terminal "apps": the screens behind each function code.
 import {
   $, $$, esc, el, fmtPx, fmtChg, fmtPct, fmtVol, fmtMoney, fmtHM, fmtDT, fmtTime, chgCls, shortName, flashEl,
-  downloadCSV, cssVar, tableRows, chime, downloadPNG,
+  downloadCSV, cssVar, tableRows, chime, downloadPNG, alignCloses,
 } from './util.js';
 import {
   getQuotes, getHistory, getNews, getMost, resolve, store,
@@ -368,22 +368,21 @@ def('QR', {
             <tr><td class="k">VOLUME</td><td class="v" data-c="vol"></td></tr>
             <tr><td class="k">52WK HIGH/LOW</td><td class="v" data-c="yr"></td></tr>
           </table>
-          <div class="sec-h">ORDER BOOK <span class="dim" style="float:right;font-weight:400" data-c="booksrc">SIMULATED DEPTH</span></div>
+          <div class="sec-h">ORDER BOOK <span class="dim" style="float:right;font-weight:400" data-c="booksrc"></span></div>
           <div class="ladder" data-c="ladder"></div>
         </div>
         <div>
-          <div class="sec-h">TRADE PRINTS <span class="dim" style="float:right;font-weight:400" data-c="tapesrc">SIMULATED TAPE</span></div>
+          <div class="sec-h">TRADE PRINTS <span class="dim" style="float:right;font-weight:400" data-c="tapesrc"></span></div>
           <div class="prints" data-c="prints"></div>
         </div>
       </div>`;
     const g = c => body.querySelector(`[data-c="${c}"]`);
     const isCrypto = q.kind === 'crypto';
-    // honest labels: real tapes/L2 are Coinbase-only; a stock never grows one
-    if (!isCrypto) {
-      const bs = g('booksrc'), ts = g('tapesrc');
-      if (bs) bs.textContent = 'NO L2 BOOK — DEPTH IS CRYPTO-ONLY (COINBASE)';
-      if (ts) ts.textContent = 'NO TAPE — REAL TRADES ARE CRYPTO-ONLY (COINBASE)';
-    }
+    // real tapes/L2 are Coinbase-only. Depth and prints are only made up for a
+    // simulated instrument; a really-priced one shows none rather than fakes.
+    const fake = q.source === 'sim';
+    g('booksrc').textContent = fake ? 'SIMULATED DEPTH' : isCrypto ? 'CONNECTING ...' : 'NO L2 BOOK — DEPTH IS CRYPTO-ONLY (COINBASE)';
+    g('tapesrc').textContent = fake ? 'SIMULATED TAPE' : isCrypto ? 'CONNECTING ...' : 'NO TAPE — REAL TRADES ARE CRYPTO-ONLY (COINBASE)';
     const paint = qq => {
       const pxN = g('px');
       const prev = parseFloat(pxN.dataset.v || 'NaN');
@@ -448,7 +447,7 @@ def('QR', {
           <span class="lsz">${fmtVol(sizes[i])}</span>
         </div>`).join('');
     };
-    paintBook(q);
+    if (fake) paintBook(q);
     // ---- real tape / real book (crypto streams from Coinbase Exchange) ----
     let tapeLive = false, bookLive = false;
     const tapeSrc = g('tapesrc'), bookSrc = g('booksrc');
@@ -482,13 +481,13 @@ def('QR', {
         try {
           const r = await getTrades(sec);
           if (r.trades && r.trades.length && printsEl.isConnected) renderRealTape(r.trades);
-        } catch { /* keep simulated tape */ }
+        } catch { /* keep the last tape */ }
       };
       const pollBook = async () => {
         try {
           const r = await getBook(sec);
           if (r.book && r.book.bids && ladderEl.isConnected) renderRealBook(r.book);
-        } catch { /* keep simulated ladder */ }
+        } catch { /* keep the last ladder */ }
       };
       pollTape(); pollBook();
       tapeTimer = setInterval(pollTape, 5000);
@@ -501,8 +500,8 @@ def('QR', {
         for (const qq of qs) {
           if (qq.symbol !== sec) continue;
           paint(qq);
-          if (!bookLive) paintBook(qq);
-          if (!tapeLive) {
+          if (fake && !bookLive) paintBook(qq);
+          if (fake && !tapeLive) {
             const n = Math.floor(Math.random() * 3);
             for (let i = 0; i < n; i++) addPrint(qq);
           }
@@ -595,6 +594,7 @@ def('TOP', {
     const strip = el(`<div class="sec-h">TOP NEWS WIRE
       <span class="dim" style="float:right;font-weight:400" data-c="ref">AUTO-REFRESH 60S</span></div>`);
     const host = el('<div></div>');       // the wire wipes its host on init — isolate it
+    body.innerHTML = '';                  // drop the LOADING line
     body.appendChild(strip);
     body.appendChild(host);
     const nl = newsList(host, {});
@@ -935,7 +935,7 @@ def('W', {
 });
 
 /* ================================================================== ALPHA (model desk) */
-// Full-market factor ranking, computed server-side (server/alpha.py): every
+// Full-market factor ranking, computed server-side (rust/src/alpha.rs): every
 // NASDAQ-listed name (or all US exchanges), 1Y bars cached on disk, scored with
 // the published factors — 12-1 momentum (Jegadeesh & Titman 1993), trend stack,
 // low-vol anomaly (inverted percentiles), volume accumulation, value (per-
@@ -1518,7 +1518,7 @@ def('JOBS', {
 
 /* ================================================================== QULL (Qullamaggie scanner) */
 // Classifies every scanned name against Kristjan Kullamägi's publicly shared
-// swing setups — server-side in server/alpha.py::_qull, sharing the ALPHA
+// swing setups — server-side in rust/src/alpha.rs, sharing the ALPHA
 // scan engine and bar cache. Educational approximation of public criteria,
 // not affiliated with him and not investment advice.
 const QULL_SETUPS = ['BREAKOUT', 'FLAT TOP', 'BURST', 'PULLBACK', 'HTF'];
@@ -1813,16 +1813,26 @@ def('PORT', {
         const sym = m[0].symbol;
         if (A[0] === 'REMOVE') pos = pos.filter(p => p.s !== sym);
         else {
-          const rest = q.slice(m[0].symbol.split(' ')[0].length).trim().split(/\s+/);
+          // numbers after the name, however it was typed (AAPL / AAPL US EQUITY)
+          const rest = q.slice((q.split(/\s+(?=\d)/)[0] || q).length).trim().split(/\s+/);
           const qty = parseFloat(rest[0]) || 100;
-          const cost = parseFloat(rest[1]) || (store.get(sym)?.px ?? 100);
-          pos = pos.filter(p => p.s !== sym);
-          pos.push({ s: sym, q: qty, c: cost });
+          const live = (await getQuotes([sym]))[0];
+          const cost = parseFloat(rest[1]) || (live && live.px);
+          if (!live) argErr = `NO QUOTE FOR: ${sym} — NOT ON THE FEED YET`;
+          else if (!(qty > 0) || !(cost > 0)) argErr = 'QTY AND COST MUST BE POSITIVE';
+          else {
+            pos = pos.filter(p => p.s !== sym);
+            pos.push({ s: sym, q: qty, c: cost });
+          }
         }
-        psave(pos);
+        if (!argErr) psave(pos);
       }
     }
     const syms = [...new Set(pos.map(p => p.s))];
+    const rewatch = () => {                    // handle.watch is this same array
+      syms.splice(0, syms.length, ...new Set(pos.map(p => p.s)));
+      refreshWatch();
+    };
     await getQuotes(syms);
     body.innerHTML = `
       <div class="sec-h">PORTFOLIO POSITIONS <span class="dim" style="float:right;font-weight:400">LOCALSTORAGE · PORT ADD &lt;TICKER&gt; &lt;QTY&gt; &lt;COST&gt; · <span class="cy" data-c="csv">CSV</span></span></div>
@@ -1865,7 +1875,6 @@ def('PORT', {
       if (!pos.length) {
         tbody.innerHTML = `<tr><td colspan="9" class="dim" style="padding:16px">NO POSITIONS YET — ADD ONE ABOVE AND PRICES STREAM LIVE FROM THE FEED. THE ANALYTICS SECTION POPULATES ONCE YOU HOLD SOMETHING.</td></tr>`;
         tfoot.innerHTML = '';
-        const bench = document.querySelector('[data-c="bench"]');
         return;
       }
       let mvT = 0, dayT = 0, unrT = 0;
@@ -1917,6 +1926,7 @@ def('PORT', {
           pos = cur.filter(p => p.s !== sym);
           psave(pos);
           paintAll();
+          rewatch();
         });
       }
       e.stopPropagation();
@@ -1941,6 +1951,7 @@ def('PORT', {
       psave(pos);
       inE.value = qtyE.value = costE.value = '';
       paintAll();
+      rewatch();
     };
     body.querySelector('[data-c="add"]').addEventListener('click', add);
     body.addEventListener('click', e => {
@@ -1955,15 +1966,15 @@ def('PORT', {
         const series = await Promise.all(pos.map(p => getHistory(p.s, '3M').then(h => h.bars || []).catch(() => null)));
         const have = series.map((s, i) => ({ s, p: pos[i] })).filter(x => x.s && x.s.length > 10);
         if (!bench || !have.length) return;
-        const n = Math.min(bench.bars.length, ...have.map(x => x.s.length));
+        const [spxC, ...posC] = alignCloses([bench.bars, ...have.map(x => x.s)]);
+        const n = spxC.length;
         if (n < 10) return;
         const pf = new Array(n).fill(0);
-        for (const { s, p } of have) {
-          const closes = s.slice(-n);
-          for (let t = 0; t < n; t++) pf[t] += closes[t][4] * p.q;
-        }
+        have.forEach(({ p }, i) => {
+          for (let t = 0; t < n; t++) pf[t] += posC[i][t] * p.q;
+        });
         const norm = arr => { const b = arr[0] || 1; return arr.map(v => v / b * 100); };
-        const spx = norm(bench.bars.slice(-n).map(b => b[4]));
+        const spx = norm(spxC);
         const cv = body.querySelector('[data-c="bench"]');
         if (!cv || !cv.isConnected) return;
         compare(cv, norm(pf), spx, ['PORT', 'SPX'], 1);
@@ -2038,7 +2049,7 @@ def('ALERT', {
     const paint = (list) => {
       tbody.innerHTML = '';
       for (const a of list.slice().reverse()) {
-        const tr = el(`<tr>
+        const tr = el(`<tr data-id="${esc(String(a.id))}">
           <td class="tk" data-sym="${esc(a.symbol)}">${esc(a.symbol)}</td>
           <td class="num">${a.op === '%' ? `MOVE ${a.px}% <span class="dim">(REF ${fmtPx(a.ref, dec(a.symbol))})</span>` : `${esc(a.op)} ${fmtPx(a.px, dec(a.symbol))}`}</td>
           <td class="num" data-c="last">${a.last != null ? fmtPx(a.last, dec(a.symbol)) : '—'}</td>
@@ -2064,7 +2075,7 @@ def('ALERT', {
     const inp = body.querySelector('[data-c="sym"]'), pxIn = body.querySelector('[data-c="px"]');
     const doAdd = async () => {
       const v = inp.value.trim(), px = parseFloat(pxIn.value);
-      const op = body.querySelector('[data-c="op"]').value === '<' ? '<' : '>';
+      const op = body.querySelector('[data-c="op"]').value;
       if (!v || !Number.isFinite(px)) return;
       const m = await resolve(v);
       if (!m.length) { panel.error(`UNKNOWN SECURITY: ${v}`); return; }
@@ -2081,7 +2092,7 @@ def('ALERT', {
     const armed = alerts.filter(a => !a.triggered).map(a => a.symbol);
     // flip ARMED → TRIGGERED in place when the SSE alert arrives
     const offAlert = onAlert(async fired => {
-      const row = [...tbody.querySelectorAll('tr')].find(tr => tr.cells[0]?.textContent === fired.symbol);
+      const row = [...tbody.querySelectorAll('tr')].find(tr => tr.dataset.id === String(fired.id));
       if (row && row.cells[3]) {
         row.cells[3].innerHTML = `<span class="up">TRIGGERED ${fmtHM(fired.triggered || Date.now() / 1000)}</span>`;
       }
@@ -2090,9 +2101,11 @@ def('ALERT', {
       watch: [...new Set(armed)],
       onTick(qs) {
         for (const q of qs) {
-          const cell = [...tbody.querySelectorAll('tr')].find(tr => tr.cells[0]?.textContent === q.symbol);
-          const last = cell?.querySelector('[data-c="last"]');
-          if (cell && last && !cell.textContent.includes('TRIGGERED')) last.textContent = fmtPx(q.px, dec(q.symbol));
+          for (const tr of tbody.querySelectorAll('tr')) {      // a name can carry several alerts
+            if (tr.cells[0]?.textContent !== q.symbol || tr.textContent.includes('TRIGGERED')) continue;
+            const last = tr.querySelector('[data-c="last"]');
+            if (last) last.textContent = fmtPx(q.px, dec(q.symbol));
+          }
         }
       },
       dispose() { offAlert(); },
@@ -2311,7 +2324,6 @@ def('COR', {
       </div>
       <div data-c="mx" class="dim" style="padding:14px">LOADING HISTORY ...</div>`;
     const mx = body.querySelector('[data-c="mx"]');
-    const need = { '1M': 22, '3M': 64, '6M': 128, '1Y': 252 }[period];
     const closesFor = async s => {
       cache[s] = cache[s] || {};
       if (!cache[s][period]) {
@@ -2326,16 +2338,21 @@ def('COR', {
       mx.className = 'dim';
       mx.style.padding = '14px';
       mx.textContent = 'LOADING HISTORY ...';
-      const all = await Promise.all(syms.map(closesFor));
-      const benchCloses = await closesFor('SPX Index');
-      const n = Math.min(need, ...all.map(a => a.length));
-      const usable = syms.map((_, i) => all[i].slice(-n).map(b => b[4]));
+      const want = period;
+      const [benchBars, ...all] = await Promise.all(['SPX Index', ...syms].map(closesFor));
+      if (want !== period) return;             // another period was picked meanwhile
+      const hasBench = benchBars.length > 0;
+      const cols = alignCloses(hasBench ? [...all, benchBars] : all);
+      const benchCloses = hasBench ? cols.pop() : null;
+      const need = { '1M': 22, '3M': 64, '6M': 128, '1Y': 252 }[period];
+      const n = Math.min(need, cols[0].length);
+      const usable = cols.map(c => c.slice(-n));
       if (n < 15) { mx.textContent = 'NOT ENOUGH HISTORY'; return; }
       const rets = usable.map(a => a.map((v, i) => i ? v / a[i - 1] - 1 : 0).slice(1));
       // SPX beta (same window)
       let bRets = null;
-      if (benchCloses && benchCloses.length >= n) {
-        const b = benchCloses.slice(-n).map(x => x[4]);
+      if (benchCloses) {
+        const b = benchCloses.slice(-n);
         bRets = b.map((v, i) => i ? v / b[i - 1] - 1 : 0).slice(1);
       }
       const pearson = (x, y) => {
@@ -2347,8 +2364,9 @@ def('COR', {
       const betas = rets.map(r => {
         if (!bRets) return null;
         const mb = bRets.reduce((a, c) => a + c, 0) / bRets.length;
+        const mr = r.reduce((a, c) => a + c, 0) / r.length;
         let sxy = 0, sx = 0;
-        for (let i = 0; i < r.length; i++) { sxy += (r[i] - r.reduce((a, c) => a + c, 0) / r.length) * (bRets[i] - mb); sx += (bRets[i] - mb) ** 2; }
+        for (let i = 0; i < r.length; i++) { sxy += (r[i] - mr) * (bRets[i] - mb); sx += (bRets[i] - mb) ** 2; }
         return sx ? sxy / sx : null;
       });
       let html = '<table class="t cormx"><thead><tr><th></th>' +
@@ -2383,6 +2401,9 @@ def('COR', {
 });
 
 /* ================================================================== ECO */
+const odds = p => (p == null ? '—' : (p * 100).toFixed(0) + '%');
+const fix2 = v => (v == null ? '—' : Number(v).toFixed(2));
+
 def('ECO', {
   title: () => 'Economic Calendar & Prints — real data',
   async render(body, args, panel) {
@@ -2400,9 +2421,9 @@ def('ECO', {
       <table class="t"><thead><tr><th>MEETING</th><th class="num">DAYS OUT</th><th class="num">CUT 25</th><th class="num">HOLD</th><th class="num">HIKE 25</th></tr></thead><tbody>
         ${fomc.map(m => `<tr>
           <td class="tm">${esc(m.date)}</td><td class="num dim">${m.days}</td>
-          <td class="num up">${(m.p_cut25 * 100).toFixed(0)}%</td>
-          <td class="num">${(m.p_hold * 100).toFixed(0)}%</td>
-          <td class="num dn">${(m.p_hike * 100).toFixed(0)}%</td></tr>`).join('')
+          <td class="num up">${odds(m.p_cut25)}</td>
+          <td class="num">${odds(m.p_hold)}</td>
+          <td class="num dn">${odds(m.p_hike)}</td></tr>`).join('')
           || '<tr><td colspan="5" class="dim">FOMC SCHEDULE UNAVAILABLE</td></tr>'}
       </tbody></table>
       <div class="sec-h" style="margin-top:10px">LATEST OFFICIAL PRINTS <span class="dim" style="font-weight:400">(observation dates are actual releases)</span></div>
@@ -2558,8 +2579,8 @@ def('IMAP', {
         return worst;
       };
       while (i < items.length) {
-        const vertical = cw < ch;
-        const span = vertical ? ch : cw;   // strip runs along the longer dimension
+        const vertical = cw >= ch;
+        const span = vertical ? ch : cw;   // strip runs along the shorter dimension
         let row = [items[i]];
         let rowArea = items[i].cap * scale;
         let best = ratioOf(row, rowArea, span);
@@ -2724,7 +2745,7 @@ def('GC', {
         <span class="amber" data-c="date" style="min-width:86px;text-align:right">NOW</span>
       </div>
       <div class="chart-c gcwrap" style="position:relative;height:calc(100% - 52px);min-height:220px"><canvas data-c="gc"></canvas></div>
-      <div class="dim" style="font-size:9.5px;margin-top:4px">DRAMING: HISTORICAL CURVES · AMBER: SNAPSHOT AT SLIDER · BRIGHT: LIVE TICKING CURVE</div>`;
+      <div class="dim" style="font-size:9.5px;margin-top:4px">GREY: HISTORICAL CURVES · AMBER: SNAPSHOT AT SLIDER · BRIGHT: LIVE TICKING CURVE</div>`;
     const cv = body.querySelector('[data-c="gc"]');
     const slider = body.querySelector('[data-c="slider"]');
     const spCv = body.querySelector('[data-c="spread"]');
@@ -3135,8 +3156,9 @@ def('MMKT', {
     for (const q of qs) bySym[q.symbol] = q;
     const sofr = bySym['SOFR Index'], effr = bySym['EFFR Index'], tgt = bySym['USIRP Index'];
     const spread = sofr && effr ? sofr.px - effr.px : null;
-    const simNote = sofr ? 'SIMULATED RATES · LIVE TICK'
-      : 'OVERNIGHT RATES UNAVAILABLE IN LIVE-ONLY MODE — TREASURY BILLS ARE REAL';
+    const simNote = !sofr ? 'OVERNIGHT FIXINGS UNAVAILABLE — TREASURY BILLS ARE REAL'
+      : sofr.source === 'sim' ? 'SIMULATED RATES · LIVE TICK'
+        : 'OFFICIAL NY FED DAILY FIXINGS · TREASURIES LIVE';
     body.innerHTML = `
       <div class="sec-h">MONEY MARKETS <span class="dim" style="float:right;font-weight:400">${simNote}</span></div>
       <table class="t"><thead><tr><th>RATE</th><th class="num">LAST</th><th class="num">CHG</th><th class="num">BP CHG</th></tr></thead><tbody></tbody></table>
@@ -3144,7 +3166,7 @@ def('MMKT', {
       <table class="kv">
         <tr><td class="k">FUNDS TARGET (UPPER)</td><td class="v">${tgt ? tgt.px.toFixed(2) + '%' : '—'}</td></tr>
         <tr><td class="k">SOFR</td><td class="v">${sofr ? sofr.px.toFixed(2) + '%' : '—'}</td></tr>
-        <tr><td class="k">SOFR − EFFR SPREAD</td><td class="v ${chgCls(spread || 0)}">${spread == null ? '—' : (spread > 0 ? '+' : '') + spread.toFixed(1) + 'bp'}</td></tr>
+        <tr><td class="k">SOFR − EFFR SPREAD</td><td class="v ${chgCls(spread || 0)}">${spread == null ? '—' : (spread > 0 ? '+' : '') + (spread * 100).toFixed(1) + 'bp'}</td></tr>
         <tr><td class="k">3M BILL − SOFR</td><td class="v">${sofr && bySym['USGG3M Index'] ? ((bySym['USGG3M Index'].px - sofr.px) * 100).toFixed(1) + 'bp' : '—'}</td></tr>
       </table>
       <div class="desc-p">Repo and CP trading wide of SOFR signals balance-sheet pressure.
@@ -3180,7 +3202,7 @@ def('MTGE', {
     body.innerHTML = '<div class="loading">LOADING MTGE ...</div>';
     const data = await getMtge();
     body.innerHTML = `
-      <div class="sec-h">MBS COUPON LADDER — 30Y TBA <span class="dim" style="float:right;font-weight:400">VS ${esc(data.curve)} @ <span data-c="cpx">${data.curve_px.toFixed(2)}</span>% · <span class="cy" data-c="csv">CSV</span></span></div>
+      <div class="sec-h">MBS COUPON LADDER — 30Y TBA <span class="dim" style="float:right;font-weight:400">VS ${esc(data.curve)} @ <span data-c="cpx">${fix2(data.curve_px)}</span>% · <span class="cy" data-c="csv">CSV</span></span></div>
       <table class="t"><thead><tr>
         <th class="num">COUPON</th><th class="num">PRICE</th><th class="num">YLD</th>
         <th class="num">MOD DUR</th><th class="num">CONVEXITY</th><th class="num">CPR %</th>
@@ -3212,7 +3234,7 @@ def('MTGE', {
       try {
         const fresh = await getMtge();
         const cpx = body.querySelector('[data-c="cpx"]');
-        if (cpx) cpx.textContent = fresh.curve_px.toFixed(2);
+        if (cpx) cpx.textContent = fix2(fresh.curve_px);
         for (const r of fresh.rows) {
           const tr = rows[r.coupon];
           if (!tr) continue;
@@ -3240,7 +3262,7 @@ def('WIRP', {
     body.innerHTML = '<div class="loading">LOADING WIRP ...</div>';
     const data = await getWirp();
     body.innerHTML = `
-      <div class="sec-h">POLICY PATH PROBABILITIES <span class="dim" style="float:right;font-weight:400" data-c="whead">SOFR ${data.current.toFixed(2)}% · 3M ${data.u3.toFixed(2)}% · ${data.note.toUpperCase()}</span></div>
+      <div class="sec-h">POLICY PATH PROBABILITIES <span class="dim" style="float:right;font-weight:400" data-c="whead">SOFR ${fix2(data.current)}% · 3M ${fix2(data.u3)}% · ${data.note.toUpperCase()}</span></div>
       <table class="t"><thead><tr>
         <th>BANK</th><th>MEETING</th><th class="num">DAYS</th><th class="num">IMPLIED %</th>
         <th class="num">HOLD</th><th class="num">CUT 25</th><th class="num">HIKE 25</th><th class="num">CUM CUTS</th>
@@ -3256,11 +3278,11 @@ def('WIRP', {
           <td class="tk">${esc(m.bank)}</td>
           <td class="tm">${esc(m.date)}</td>
           <td class="num dim">${m.days}</td>
-          <td class="num">${Number(m.implied).toFixed(2)}</td>
-          <td class="num">${(m.p_hold * 100).toFixed(0)}%</td>
-          <td class="num up">${(m.p_cut25 * 100).toFixed(0)}%</td>
-          <td class="num dn">${(m.p_hike * 100).toFixed(0)}%</td>
-          <td class="num dim">${m.cum_cuts.toFixed(2)}</td></tr>`));
+          <td class="num">${fix2(m.implied)}</td>
+          <td class="num">${odds(m.p_hold)}</td>
+          <td class="num up">${odds(m.p_cut25)}</td>
+          <td class="num dn">${odds(m.p_hike)}</td>
+          <td class="num dim">${fix2(m.cum_cuts)}</td></tr>`));
       }
     };
     paint(data);
@@ -3273,7 +3295,7 @@ def('WIRP', {
         const fresh = await getWirp();
         paint(fresh);
         const head = body.querySelector('[data-c="whead"]');
-        if (head) head.textContent = `SOFR ${fresh.current.toFixed(2)}% · 3M ${fresh.u3.toFixed(2)}% · ${fresh.note.toUpperCase()}`;
+        if (head) head.textContent = `SOFR ${fix2(fresh.current)}% · 3M ${fix2(fresh.u3)}% · ${fresh.note.toUpperCase()}`;
       } catch { /* keep the last odds */ }
     }
     return {
@@ -3385,11 +3407,11 @@ def('G2', {
       </div>
       <div class="chart-c" style="position:relative;height:calc(100% - 60px);min-height:240px"><canvas data-c="cmp"></canvas></div>`;
     const [hA, hB] = await Promise.all([getHistory(symA, '1Y'), getHistory(symB, '1Y')]);
-    const n = Math.min(hA.bars.length, hB.bars.length);
-    if (n < 10) { panel.error('G2: NOT ENOUGH HISTORY'); return {}; }
+    const [cA, cB] = alignCloses([hA.bars, hB.bars]);
+    if (cA.length < 10) { panel.error('G2: NOT ENOUGH HISTORY'); return {}; }
     const reb = arr => { const b = arr[0] || 1; return arr.map(v => v / b * 100); };
-    const aA = reb(hA.bars.slice(-n).map(b => b[4]));
-    const aB = reb(hB.bars.slice(-n).map(b => b[4]));
+    const aA = reb(cA);
+    const aB = reb(cB);
     const cv = body.querySelector('[data-c="cmp"]');
     compare(cv, aA, aB, [symA.split(' ')[0], symB.split(' ')[0]], 1);
     const rel = body.querySelector('[data-c="rel"]');
@@ -3621,6 +3643,13 @@ def('WHLS', {
         `<span class="chip ${f.fund === sel ? 'on' : ''}" data-f="${esc(f.fund)}">${esc(f.name)}</span>`).join('')}</div>`;
     }
 
+    // quarter-end the holders reported; a range when their latest filings differ
+    const asOf = keys => {
+      const ps = list.funds.filter(f => keys.includes(f.fund) && f.period).map(f => f.period).sort();
+      if (!ps.length) return '—';
+      return ps[0] === ps[ps.length - 1] ? ps[0] : `${ps[0]} – ${ps[ps.length - 1]}`;
+    };
+
     let view = 'FUND';
     async function drawOlap() {
       const src = body.querySelector('[data-c="src"]');
@@ -3646,7 +3675,8 @@ def('WHLS', {
             <td class="num ${r.n >= 3 ? 'up' : ''}">${r.n}</td>
             <td class="tm">${r.funds.map(k => `<span class="chip" data-jump="${esc(k)}" style="padding:0 4px;font-size:9px">${esc(k)}</span>`).join(' ')}</td>
             <td class="num">${fmtB(r.value)}
-              <div style="height:4px;background:var(--amber);opacity:.55;width:${barW}%"></div></td></tr>`));
+              <div style="height:4px;background:var(--amber);opacity:.55;width:${barW}%"></div></td>
+            <td class="tm dim">${esc(asOf(r.funds))}</td></tr>`));
         }
       }
     }
@@ -3671,7 +3701,7 @@ def('WHLS', {
         if (src) src.textContent = `${sel}: FILING FETCH FAILED — HIT ↻ TO RETRY`;
         return;
       }
-      if (src) src.textContent = `${fmtB(d.total_value || 0)} BOOK · ${d.n_positions || 0} POSITIONS · ${d.period || ''}`;
+      if (src) src.textContent = d.error ? `${sel}: ${d.error} — HIT ↻ TO RETRY` : `${fmtB(d.total_value || 0)} BOOK · ${d.n_positions || 0} POSITIONS · ${d.period || ''}`;
       const meta = body.querySelector('[data-c="meta"]');
       const filingHref = safeHref(d.filing_url);
       if (meta) meta.innerHTML = `
@@ -3688,7 +3718,8 @@ def('WHLS', {
           posBody.appendChild(el(`<tr>
             <td class="tk">${esc(p.issuer)}</td><td class="tm dim">${esc(p.class)}</td>
             <td class="num">${fmtSh(p.shares)}</td><td class="num">${fmtB(p.value)}</td>
-            <td class="num dim">${pctTxt}</td></tr>`));
+            <td class="num dim">${pctTxt}</td>
+            <td class="tm dim">${esc(d.period || '—')}</td></tr>`));
         }
       }
       const actBody = body.querySelector('[data-c="act"]');
@@ -3708,9 +3739,10 @@ def('WHLS', {
             <td class="tk">${esc(a.issuer)}</td><td class="tm dim">${esc(a.class)}</td>
             <td class="num">${esc(dl)}</td>
             <td class="num dim">${pctTxt}</td>
-            <td class="num">${fmtB(a.value || a.prev_value)}</td></tr>`));
+            <td class="num">${fmtB(a.value || a.prev_value)}</td>
+            <td class="tm dim">${esc(d.period || '—')}</td></tr>`));
         }
-        if (!has) actBody.appendChild(el('<tr><td colspan="6" class="dim">NO SECOND-NEWEST FILING — DIFF NEEDS TWO QUARTERS</td></tr>'));
+        if (!has) actBody.appendChild(el('<tr><td colspan="7" class="dim">NO SECOND-NEWEST FILING — DIFF NEEDS TWO QUARTERS</td></tr>'));
       }
     }
 
@@ -3725,24 +3757,25 @@ def('WHLS', {
         <div class="desc-p dim" data-c="meta" style="margin:0 0 6px">…</div>
         ${chips()}
         <table class="t"><thead><tr>
-          <th>ISSUER</th><th>CLASS</th><th class="num">SHARES</th><th class="num">VALUE</th><th class="num">%BOOK</th>
+          <th>ISSUER</th><th>CLASS</th><th class="num">SHARES</th><th class="num">VALUE</th><th class="num">%BOOK</th><th>AS OF</th>
         </tr></thead><tbody data-c="pos"></tbody></table>
         <div class="sec-h" style="margin-top:10px"><span data-c="acthead">ACTIVITY VS PRIOR QTR</span></div>
         <table class="t"><thead><tr>
-          <th>MOVE</th><th>ISSUER</th><th>CLASS</th><th class="num">CHANGE</th><th class="num">Δ%</th><th class="num">VALUE</th>
+          <th>MOVE</th><th>ISSUER</th><th>CLASS</th><th class="num">CHANGE</th><th class="num">Δ%</th><th class="num">VALUE</th><th>AS OF</th>
         </tr></thead><tbody data-c="act"></tbody></table>
       </div>
       <div data-c="olapview" hidden>
         <div class="desc-p dim" data-c="onote" style="margin:0 0 6px"></div>
         <table class="t"><thead><tr>
-          <th>TICKER</th><th>ISSUER</th><th class="num">FUNDS</th><th>WHO HOLDS IT</th><th class="num">TOTAL 13F VALUE</th>
+          <th>TICKER</th><th>ISSUER</th><th class="num">FUNDS</th><th>WHO HOLDS IT</th><th class="num">TOTAL 13F VALUE</th><th>AS OF</th>
         </tr></thead><tbody data-c="olap"></tbody></table>
         <div class="desc-p">Sorted by how many tracked funds hold the name — the top rows are
         the consensus whale trades. Click a fund tag to open that fund's book, a ticker to
         chart it. Each fund's positions are its own latest 13F quarter, so periods can differ.</div>
       </div>
       <div class="desc-p">Read straight from EDGAR filings: 13F shows quarter-end long-equity
-      holdings, filed about 45 days later. MOVE tags compare this quarter's info table with the
+      holdings, filed about 45 days later. AS OF is that quarter-end: filings do not say on which
+      day a trade was made. MOVE tags compare this quarter's info table with the
       fund's previous one — NEW opens, ADDED/TRIMMED share-count changes, EXITED closes.
       A link to the raw filing is above for verification.</div>`;
 
@@ -3810,11 +3843,13 @@ def('CONG', {
       sees these earlier). Senate filings are PDFs behind CAC sign-in, so this feed is House only.
       Click a ticker row to chart it; PDF links to the original filing.</div>`;
 
+    // read once per visit: draw() stamps it, so re-reading wiped the NEW marks
+    // the moment a filter chip was clicked
+    const lastVisit = await getPref('cong_last').catch(() => null);
     async function draw() {
       const note = body.querySelector('[data-c="note"]');
       const src = body.querySelector('[data-c="src"]');
       const whoArg = filter === 'WHO' ? who : undefined;
-      const lastVisit = await getPref('cong_last').catch(() => null);
       const [feed, top] = await Promise.all([
         getCongress(whoArg).catch(() => null),
         getCongressTop(90).catch(() => null),

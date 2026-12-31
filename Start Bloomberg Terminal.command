@@ -9,7 +9,7 @@ LOG="$RUN_DIR/server.log"
 PIDFILE="$RUN_DIR/server.pid"
 
 REPO="$(cd "$(dirname "$0")" && pwd)"
-if [ ! -f "$REPO/server/app.py" ]; then
+if [ ! -f "$REPO/rust/Cargo.toml" ]; then
   # Icon was moved (e.g. to the Desktop) — fall back to BLOOM_REPO or the default install location.
   REPO="${BLOOM_REPO:-$HOME/Documents/BloombergTerminal}"
 fi
@@ -35,7 +35,7 @@ if [ -f "$PIDFILE" ]; then
   # only trust the pidfile if the pid is still OUR server — a recycled pid must
   # never be signalled (Stop script does the same check before killing)
   if [ -n "$OLD" ] && kill -0 "$OLD" 2>/dev/null \
-       && ps -p "$OLD" -o command= 2>/dev/null | grep -q "server/app\.py"; then
+       && ps -p "$OLD" -o command= 2>/dev/null | grep -q "/bloomterm$"; then
     i=0
     while [ $i -lt 30 ]; do
       serving && break
@@ -64,8 +64,15 @@ if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" | tr -d ' ')" -gt 5000000 ]; then
 fi
 
 cd "$REPO" || exit 1
+# Build first (a no-op when nothing changed; the first time takes about a minute).
+CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/bloomterm-target}"
+export CARGO_TARGET_DIR
+PATH="$PATH:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"   # Finder starts with a bare PATH
+command -v cargo >/dev/null || { echo "Rust is not installed: see https://rustup.rs"; exit 1; }
+cargo build --release --manifest-path rust/Cargo.toml || exit 1
+
 echo "Starting terminal on http://localhost:$PORT  (data mode: ${BLOOM_DATA:-live})"
-PORT="$PORT" BLOOM_DATA="${BLOOM_DATA:-live}" nohup python3 -u server/app.py >>"$LOG" 2>&1 </dev/null &
+PORT="$PORT" BLOOM_DATA="${BLOOM_DATA:-live}" nohup "$CARGO_TARGET_DIR/release/bloomterm" >>"$LOG" 2>&1 </dev/null &
 echo $! > "$PIDFILE"
 PID="$(cat "$PIDFILE")"
 

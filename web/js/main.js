@@ -178,7 +178,7 @@ function wireGlobal() {
     if (s) { execute(s.dataset.sym); return; }
   });
 document.addEventListener('keydown', e => {
-  const inInput = e.target === $('#cmd') || e.target.tagName === 'INPUT';
+  const inInput = e.target === $('#cmd') || ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName);
   if (e.key === 'F1') { e.preventDefault(); execute('HELP'); return; }
   if (e.key === 'F12' || e.key === 'F5') return;   // leave devtools/refresh alone
   if (e.altKey && e.key === 'ArrowLeft' && !inInput) {  // panel back, browser-style

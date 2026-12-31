@@ -137,7 +137,7 @@ async function barsFor(sym) {
     }
   }
   if (barsCache.size > 250) barsCache.clear();
-  barsCache.set(sym, bars);
+  if (bars.length) barsCache.set(sym, bars);     // an empty answer may be a passing outage
   return bars;
 }
 

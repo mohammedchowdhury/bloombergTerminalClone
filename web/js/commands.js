@@ -126,7 +126,7 @@ async function resFor(q) {
   if (resCache.has(q)) return resCache.get(q);
   try {
     const m = await resolve(q);
-    resCache.set(q, m);
+    if (m.length) resCache.set(q, m);      // a miss may resolve once the feed is up
     if (resCache.size > 200) resCache.clear();
     return m;
   } catch { return []; }
@@ -183,6 +183,8 @@ const doRes = debounce(async () => {
   if (fnWords().has(toks[0]) && toks.length > 1) { q = toks.slice(1).join(' '); prefix = toks[0] + ' '; }
   if (!q) return;
   const m = await resFor(q);
+  // the line moved on (or was submitted) while this was in flight
+  if (input.value.trim().toUpperCase() !== s || document.activeElement !== input) return;
   const rows = m.slice(0, 7).map(x => ({
     text: prefix + x.symbol,
     desc: x.name + ' — ' + x.exch,
@@ -232,7 +234,8 @@ export function initCommands() {
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (ac.hidden) {                     // history
-        if (hist.length) { input.value = hist[0]; }
+        const i = hist.indexOf(input.value.trim().toUpperCase());
+        input.value = i > 0 ? hist[i - 1] : '';   // back toward the newest, then empty
       } else { sel = Math.min(sel + 1, items.length - 1); markSel(); }
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();

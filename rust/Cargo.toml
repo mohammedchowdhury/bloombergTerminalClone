@@ -1,0 +1,19 @@
+[package]
+name = "bloomterm"
+version = "1.0.0"
+edition = "2021"
+description = "Bloomberg Terminal clone server: web client, JSON API and event stream"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
+include_dir = "0.7"
+indexmap = "2"
+pdf-extract = "0.7"
+regex = "1"
+roxmltree = "0.20"
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+ureq = { version = "2", features = ["gzip", "cookies"] }
+
+[profile.release]
+strip = true

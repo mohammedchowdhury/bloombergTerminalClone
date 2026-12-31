@@ -1,5 +1,5 @@
 // Client-side pure-function tests (node, no framework). Run: node tests/test_client.mjs
-import { esc, fmtPx, fmtChg, fmtPct, fmtVol, fmtMoney, chgCls, tableRows } from '../web/js/util.js';
+import { esc, fmtPx, fmtChg, fmtPct, fmtVol, fmtMoney, chgCls, tableRows, alignCloses } from '../web/js/util.js';
 import { sma, ema } from '../web/js/charts.js';
 
 let failures = 0;
@@ -38,6 +38,14 @@ near(sma([1, 2, 3, 4], 2)[3], 3.5, 1e-9, 'sma[3]');
 eq(sma([1, 2, 3, 4], 2)[0], null, 'sma warmup null');
 near(ema([10, 10, 10], 3)[2], 10, 1e-9, 'ema flat series');
 ok(ema([1, 2, 3, 4, 5], 3)[4] > 4 && ema([1, 2, 3, 4, 5], 3)[4] < 5, 'ema trails last value');
+
+// --- series alignment: crypto trades weekends, stocks do not ---
+const bar = (d, c) => [d, c, c, c, c, 0];
+eq(alignCloses([
+  [bar('2026-12-24', 1), bar('2026-12-25', 2), bar('2026-12-26', 3), bar('2026-12-28', 4)],
+  [bar('2026-12-24', 10), bar(Date.UTC(2026, 11, 28, 14, 30) / 1000, 40)],
+]), [[1, 4], [10, 40]], 'alignCloses keeps shared dates only');
+eq(alignCloses([[], [bar('2026-12-24', 1)]]), [[], []], 'alignCloses empty series');
 
 // --- tableRows (CSV export helper) needs a DOM table: shim minimal enough ---
 if (typeof document === 'undefined') {

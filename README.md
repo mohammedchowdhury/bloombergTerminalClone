@@ -1,21 +1,20 @@
 # Bloomberg Terminal Clone
 
 An educational, self-contained recreation of the Bloomberg Terminal experience — the amber-on-black
-command-driven market monitor — running entirely on your machine with **zero dependencies**
-(Python 3.9+ standard library only).
+command-driven market monitor — running entirely on your machine as a single
+Rust binary with the web client built in.
 
 > Educational project. Not affiliated with, endorsed by, or connected to Bloomberg L.P.
-> All data is simulated locally by default; optional live quotes come from Yahoo Finance's
-> public chart API.
+> Prices come from free public feeds by default; a fully offline simulation is available.
 
-![look](https://img.shields.io/badge/deps-zero-000000) ![look](https://img.shields.io/badge/python-3.9%2B-ff9f1a)
+![look](https://img.shields.io/badge/rust-stable-ff9f1a)
 
 ---
 
 ## Quick start
 
 ```sh
-./run.sh            # or: python3 server/app.py
+./run.sh            # needs Rust (https://rustup.rs); the first build takes about a minute
 ```
 
 Then open **http://localhost:8337** — press any key to skip the boot sequence.
@@ -34,6 +33,10 @@ SEC_USER_AGENT="Your Name you@example.com" ./run.sh   # recommended — SEC reje
 > without a real feed (a few commodities, preferreds) show no quote at all, and the
 > simulated news wire and economic calendar are switched off. Set `BLOOM_DATA=auto` if
 > you want the simulated scaffold back for offline exploration.
+
+> **Known gap.** Nasdaq's API does not answer this server's HTTP client. The full-market
+> `EQS` download, new `ALPHA`/`QULL` scans and the earnings/dividend calendar are therefore
+> unavailable, and US stock charts depend on Yahoo's rate-limited feed.
 
 ## What you get
 
@@ -119,7 +122,7 @@ paths (each panel still tags its feed).
 Every provider degrades independently — a failure just leaves that symbol on the
 simulated path and backs off. Force modes with `BLOOM_DATA=auto|live|sim`.
 
-**Bonds** (`server/bonds.py`) are derived instruments: each quote re-derives the
+**Bonds** (`rust/src/bonds.rs`) are derived instruments: each quote re-derives the
 yield from its curve leg (plus credit spread) and runs standard semiannual bond
 math — clean/dirty price, accrued interest, Macaulay/modified duration, DV01,
 convexity — so bond prices tick inversely with the curve every second. F2 GOVT,
@@ -133,21 +136,17 @@ sector or asset class.
 
 ## Tests
 
-Zero-dependency suite, no frameworks:
-
 ```sh
-./tests/run.sh        # python3 -m unittest (30 server tests) + node client tests
+./tests/run.sh        # cargo test + node client tests
 ```
 
-Covers bond math (par pricing, duration bounds, DV01 vs finite-difference
-reprice, yield solver roundtrip), the factor-model tick (same-sector
-correlation, burst expiry), options parity & smile, ECO determinism and
-releases, resolution/FX crosses, prefs, news, and a live HTTP integration pass
-over every API endpoint — all on the sim engine with no network.
+Covers bond and option math, quote handling, live-only honesty, FX crosses, filing parsers,
+alerts, the event stream, request checks, and the scanner and its backtests against stored
+answers. No network needed.
 
-The data layer lives in `server/live.py` (provider polling + history), with the
-sim engine in `server/market_data.py`, the news generator in `server/news.py`, and
-the HTTP/SSE server in `server/app.py`.
+The server is in `rust/src/`: `live.rs` (feeds and history), `market.rs` (quotes and the
+sim engine), `alpha.rs` (scanner), `filings.rs` (SEC and House filings), `news.rs` and
+`server.rs` (HTTP and event stream).
 
 ## API
 
@@ -163,7 +162,7 @@ the HTTP/SSE server in `server/app.py`.
 | `GET /api/bonds?sector=` · `/api/bonds/analysis?symbol=` | bond list + full YAS analytics |
 | `GET /api/mtge` | MBS coupon ladder (prepay model) |
 | `GET /api/wirp` | central-bank meeting odds off the front curve |
-| `GET /api/fund?symbol=` | simulated fundamentals — annuals, estimates, surprises |
+| `GET /api/fund?symbol=` | as-filed SEC fundamentals — annuals, quarters, sector comps |
 | `GET /api/stats` | server counters — ticks, requests, poll hits, caches |
 | `GET /api/eco` | economic calendar + vol-burst flag |
 | `GET /api/options?symbol=` | Black-Scholes option chain + greeks |
@@ -175,7 +174,7 @@ the HTTP/SSE server in `server/app.py`.
 ## Notes & limits
 
 - Watchlists and portfolio positions persist in `localStorage` and are mirrored to
-  `server/data/prefs.json` so they survive across browsers; alerts live server-side.
+  `data/prefs.json` so they survive across browsers; alerts live server-side.
 - DES fundamentals (market cap, P/E, dividend yield) come from CNBC where available;
   other descriptive fields are plausible placeholders.
 - Options (OMON), the news wire, and the economic calendar are simulations; option

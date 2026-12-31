@@ -1,10 +1,10 @@
 #!/bin/sh
-# Run the whole test suite: server (unittest) + client (node).
+# Run the whole test suite: server (cargo) + client (node).
 cd "$(dirname "$0")/.." || exit 1
 fail=0
 
 echo "== server tests =="
-python3 -m unittest discover -s tests -v || fail=1
+CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/bloomterm-target}" cargo test --manifest-path rust/Cargo.toml || fail=1
 
 echo
 echo "== client tests =="
