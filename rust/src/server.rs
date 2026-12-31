@@ -495,7 +495,7 @@ fn route(req: &Request) -> Result<Value, ApiError> {
             let (n, real) = (m.uni.len(), m.live_count());
             json!({"instruments": n, "live": real, "sim": n - real, "mode": m.mode.name(), "uptime": (now() - *START) as i64,
                    "version": VERSION, "news": news::count(), "clients": hub::clients(), "session": market::session_info(),
-                   "live_only": live_only})
+                   "live_only": live_only, "scan": alpha::progress()})
         }
         "/api/screen" => {
             let keys = ["symbol", "name", "kind", "sector", "ccy", "px", "pct", "high", "low", "cap", "pe", "volume", "dy"];

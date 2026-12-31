@@ -1,5 +1,5 @@
 // Client-side pure-function tests (node, no framework). Run: node tests/test_client.mjs
-import { esc, fmtPx, fmtChg, fmtPct, fmtVol, fmtMoney, chgCls, tableRows, alignCloses } from '../web/js/util.js';
+import { esc, fmtPx, fmtChg, fmtPct, fmtVol, fmtMoney, chgCls, tableRows, alignCloses, scanLabel } from '../web/js/util.js';
 import { sma, ema } from '../web/js/charts.js';
 
 let failures = 0;
@@ -46,6 +46,12 @@ eq(alignCloses([
   [bar('2026-12-24', 10), bar(Date.UTC(2026, 11, 28, 14, 30) / 1000, 40)],
 ]), [[1, 4], [10, 40]], 'alignCloses keeps shared dates only');
 eq(alignCloses([[], [bar('2026-12-24', 1)]]), [[], []], 'alignCloses empty series');
+
+const scan = { running: true, market: 'nasdaq', done: 1376, total: 4009, failed: 0 };
+eq(scanLabel(scan).text, 'SCANNING NASDAQ 1,376 / 4,009 STOCKS · 34%', 'scanLabel running');
+eq(scanLabel({ ...scan, resumes: 1798683600 }).cls, 'wait', 'scanLabel paused');
+eq(scanLabel({ ...scan, done: 0, total: 0 }).text, 'SCAN NASDAQ STARTING', 'scanLabel starting');
+eq(scanLabel({ running: false, finished: 0, done: 0 }).text, 'NO SCAN YET', 'scanLabel never');
 
 // --- tableRows (CSV export helper) needs a DOM table: shim minimal enough ---
 if (typeof document === 'undefined') {

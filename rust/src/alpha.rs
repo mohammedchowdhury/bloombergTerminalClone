@@ -60,6 +60,14 @@ pub fn state() -> Value {
     })
 }
 
+/// Scan progress for the status bar: small enough to poll.
+pub fn progress() -> Value {
+    let resumes = live::nasdaq_resumes();
+    let s = lock(&STATE);
+    json!({"running": s.running, "market": s.market, "done": s.done, "total": s.total, "failed": s.failed,
+           "finished": s.finished, "error": s.error, "resumes": resumes.filter(|_| s.running)})
+}
+
 pub fn study(key: &str) -> Value {
     let s = lock(&STATE);
     if key == "qbt" { s.qbt.clone() } else { s.backtest.clone() }
@@ -543,6 +551,10 @@ fn scan(mk: &'static str) -> Result<(), &'static str> {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         tries += 1;
+        {
+            let mut s = lock(&STATE);
+            (s.done, s.failed) = (tries, failed);
+        }
         if tries <= 100 && failed > ABORT_AFTER_FAILS {
             stopped = Some("upstream chart API failing — scan aborted, try RESCAN later");
         } else if now() - started > BUDGET_S {
@@ -1039,7 +1051,7 @@ fn save_scan(mk: &str) {
             return;
         }
         let ranks: Map<String, Value> = s.results.iter().zip(1..).map(|(r, i)| (gs(r, "sym").into(), json!(i))).collect();
-        let block = json!({"market": mk, "asof": s.asof, "finished": s.finished, "quintiles": s.quintiles,
+        let block = json!({"market": mk, "asof": s.asof, "finished": s.finished, "done": s.done, "total": s.total, "failed": s.failed, "quintiles": s.quintiles,
                            "results": s.results, "qull": s.qull, "para": s.para, "ranks": ranks});
         (block, ranks, s.finished)
     };
@@ -1085,7 +1097,9 @@ fn hydrate() -> State {
         market: b["market"].as_str().map(String::from),
         asof: gs(b, "asof").into(),
         finished: age(&b),
-        total: list("results").len(),
+        done: b["done"].as_u64().unwrap_or(0) as usize,
+        total: b["total"].as_u64().unwrap_or(0) as usize,
+        failed: b["failed"].as_u64().unwrap_or(0) as usize,
         results: list("results"),
         qull: list("qull"),
         para: list("para"),

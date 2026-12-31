@@ -174,3 +174,20 @@ export function downloadPNG(name, canvas) {
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   });
 }
+
+/** Status-bar text for the full-market scan: how many stocks, how far along. */
+export function scanLabel(sc) {
+  const n = v => Number(v || 0).toLocaleString('en-US');
+  const at = ts => new Date(ts * 1000).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const mk = String(sc.market || '').toUpperCase();
+  const bad = sc.failed ? ` · ${n(sc.failed)} FAILED` : '';
+  const pct = sc.total ? Math.floor(100 * sc.done / sc.total) : null;
+  if (sc.running) {
+    const count = sc.total ? ` ${n(sc.done)} / ${n(sc.total)} STOCKS · ${pct}%` : '';
+    return sc.resumes
+      ? { cls: 'wait', pct, text: `SCAN ${mk}${count}${bad} · PAUSED BY NASDAQ, RETRY ${at(sc.resumes)}` }
+      : { cls: 'on', pct, text: count ? `SCANNING ${mk}${count}${bad}` : `SCAN ${mk} STARTING` };
+  }
+  if (sc.finished && sc.done) return { cls: '', pct: null, text: `SCANNED ${mk} ${n(sc.done)} / ${n(sc.total)} STOCKS${bad} · ${at(sc.finished)}` };
+  return { cls: '', pct: null, text: 'NO SCAN YET' };
+}

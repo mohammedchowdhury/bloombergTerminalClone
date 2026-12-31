@@ -312,6 +312,12 @@ pub fn nasdaq_json(url: &str, timeout: u64) -> Res<Value> {
     serde_json::from_slice(&got?).map_err(|e| e.to_string())
 }
 
+/// When Nasdaq will be asked again, if it is paused.
+pub fn nasdaq_resumes() -> Option<f64> {
+    let b = lock(&NASDAQ);
+    b.is_open().then_some(b.until)
+}
+
 pub fn nasdaq_paused() -> bool {
     lock(&NASDAQ).is_open()
 }

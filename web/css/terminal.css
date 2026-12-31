@@ -391,6 +391,12 @@ table.t th.sorted.asc::after { content: " ▲"; }
 #st-dot.down { background: var(--dn); box-shadow: 0 0 6px rgba(255,69,58,.8); }
 #st-note { color: #3a3e44; }
 #st-msgs { color: var(--amber-dim); }
+#st-scan { cursor: pointer; white-space: nowrap; }
+#st-scan:hover { color: var(--amber); }
+#st-scan.on { color: var(--amber); }
+#st-scan .bar { display: inline-block; width: 70px; height: 5px; margin-left: 6px; vertical-align: middle; background: #23272c; }
+#st-scan .bar i { display: block; height: 100%; background: var(--amber); }
+#st-scan.wait .bar i { background: var(--grey); }
 
 /* ---------- HELP ---------- */
 .help-g { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 4px 20px; }

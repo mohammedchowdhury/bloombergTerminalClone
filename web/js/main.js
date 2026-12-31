@@ -1,6 +1,6 @@
 // Terminal shell: boot screen, command line, function keys, clocks,
 // ticker tape, status bar, default screens.
-import { $, $$, esc, fmtPx, fmtChg, fmtPct, chgCls, shortName, chime, flashEl } from './util.js';
+import { $, $$, esc, fmtPx, fmtChg, fmtPct, chgCls, shortName, chime, flashEl, el, scanLabel } from './util.js';
 import { getQuotes, getStatus, getMovers, store } from './data.js';
 import { onTick, onNews, onStatus, onAlert } from './feed.js';
 import { initPanels, registerApps, slots, layout, setActive, addWatch, dispatchTick, dispatchNews, loadScene, setRestoring, activePanel } from './panels.js';
@@ -136,6 +136,14 @@ function tapeTick(qs) {
 
 /* ---------------- status bar ---------------- */
 let msgCount = 0;
+function paintScan(sc) {
+  const n = $('#st-scan');
+  if (!n || !sc) return;
+  const { cls, text, pct } = scanLabel(sc);
+  n.className = cls;
+  n.textContent = text;
+  if (pct != null) n.append(el(`<span class="bar"><i style="width:${pct}%"></i></span>`));
+}
 function wireStatus() {
   const dot = $('#st-dot'), conn = $('#st-conn'), feed = $('#st-feed'), msgs = $('#st-msgs');
   onStatus(s => {
@@ -146,16 +154,22 @@ function wireStatus() {
     try {
       const st = await getStatus();
       feed.textContent = `FEED ${st.mode.toUpperCase()} · LIVE ${st.live} / SIM ${st.sim}`;
+      paintScan(st.scan);
       $('#st-user').textContent = `USER OPERATOR · DESK 1`;
       if (st.live_only) {
         const note = document.getElementById('st-note');
         note.textContent = 'REAL DATA ONLY — NO SIMULATED PRICES';
         note.className = 'up';
       }
-    } catch { feed.textContent = 'FEED UNREACHABLE'; }
+      return st;
+    } catch { feed.textContent = 'FEED UNREACHABLE'; return null; }
   };
-  poll();
-  setInterval(poll, 12000);
+  // follow a running scan closely, otherwise check now and then
+  const loop = async () => {
+    const st = await poll();
+    setTimeout(loop, st && st.scan && st.scan.running ? 3000 : 12000);
+  };
+  loop();
   onTick(() => {
     msgCount += 1;
     if (msgCount % 5 === 0) msgs.textContent = `MSGS ${msgCount}`;
