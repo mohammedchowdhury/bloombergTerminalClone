@@ -31,7 +31,9 @@ SEC_USER_AGENT="Your Name you@example.com" ./run.sh   # recommended — SEC reje
 
 > **Scan pace.** Nasdaq refuses bulk downloads that come too fast, so the first `ALPHA`/`QULL`
 > scan runs at about two stocks a second (roughly 35 minutes for NASDAQ), and pauses and resumes by
-> itself if Nasdaq says to slow down. Later scans reuse bars saved in the last 12 hours.
+> itself if Nasdaq says to slow down. After that, charts stay saved and each new day is added from
+> batched quotes (100 stocks a request) by the 17:30 New York scan. Only new listings, splits and
+> stocks that missed a day are downloaded again, so leave the app running on weekday evenings.
 
 ## What you get
 

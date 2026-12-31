@@ -24,6 +24,8 @@ pub struct Quote {
     pub cap: Option<f64>,
     pub div: Option<f64>,
     pub ext: Option<(f64, String)>,
+    /// Session the last price belongs to, as an ISO date.
+    pub day: String,
     pub name: String,
     pub exchange: String,
     pub country: String,
@@ -63,6 +65,7 @@ pub fn parse_cnbc(data: &Value, asked: &[String], out: &mut HashMap<String, Quot
                 cap: cap_num(gs(q, "mktcapView")),
                 div: num(&q["dividend"]),
                 ext: ext_last.map(|l| (l, gs(ext, "change").into())),
+                day: head(gs(q, "last_time"), 10),
                 name: gs(q, "name").into(),
                 exchange: gs(q, "exchange").into(),
                 country: gs(q, "countryCode").into(),
@@ -83,9 +86,9 @@ pub fn parse_cnbc(data: &Value, asked: &[String], out: &mut HashMap<String, Quot
 
 pub fn fetch_cnbc(syms: &[String]) -> HashMap<String, Quote> {
     let mut out = HashMap::new();
-    for (i, chunk) in syms.chunks(20).enumerate() {
+    for (i, chunk) in syms.chunks(100).enumerate() {
         if i > 0 {
-            sleep(0.15); // polite pacing between chunks
+            sleep(0.3); // polite pacing between chunks
         }
         let list: Vec<String> = chunk.iter().map(|s| quote_url(s)).collect();
         let url = format!(
@@ -93,7 +96,7 @@ pub fn fetch_cnbc(syms: &[String]) -> HashMap<String, Quote> {
              &requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json",
             list.join("%7C")
         );
-        if let Ok(d) = http_json(&url, 8) {
+        if let Ok(d) = http_json(&url, 12) {
             parse_cnbc(&d, chunk, &mut out);
         }
     }

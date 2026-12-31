@@ -146,10 +146,91 @@ fn bars_for(sym: &str) -> Vec<Bar> {
     let got = ["stocks", "etf"].iter().find_map(|c| live::nasdaq_history(sym, 800, c).ok().filter(|b| !b.is_empty()));
     let bars = got.filter(|b| b.len() >= 21).unwrap_or_default();
     if !bars.is_empty() {
-        let body = json!({"v": 2, "t": now(), "bars": crate::market::bars_json(&bars)});
-        write_atomic(&path, &body.to_string());
+        save_bars(&path, &bars);
     }
     bars
+}
+
+fn save_bars(path: &std::path::Path, bars: &[Bar]) {
+    let body = json!({"v": 2, "t": now(), "bars": crate::market::bars_json(bars)});
+    write_atomic(path, &body.to_string());
+}
+
+/// Does the quote carry on from the last saved bar? Its previous close must be
+/// that bar's close: a missed session or a split breaks the match.
+fn carries_on(last: &Bar, q: &live::Quote) -> bool {
+    last.date() < q.day.as_str() && q.prev.is_some_and(|p| (p - last.c).abs() <= 0.0051)
+}
+
+/// The newest saved date that is directly followed by session `day`: there,
+/// nearly every stock's previous close matches. One stock alone could match by
+/// chance across a gap; hundreds cannot.
+pub fn session_before(saved: &[(Vec<Bar>, live::Quote)], day: &str) -> Option<String> {
+    let mut seen: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for (bars, q) in saved.iter().filter(|(_, q)| q.day == day) {
+        let Some(last) = bars.last().filter(|b| b.date() < day) else { continue };
+        let e = seen.entry(last.date()).or_default();
+        e.0 += 1;
+        e.1 += usize::from(carries_on(last, q));
+    }
+    let (d, (n, hits)) = seen.into_iter().next_back()?;
+    (n >= 20 && hits * 10 >= n * 8).then(|| d.to_string())
+}
+
+/// Bring saved bars up to date from one quote. False: only a download will do.
+/// `before` is the session before the quote's; `closed` says its day is final.
+pub fn top_up(bars: &mut Vec<Bar>, q: &live::Quote, before: Option<&str>, closed: bool) -> bool {
+    let Some(last) = bars.last() else { return false };
+    let same_day = last.date() == q.day;
+    if same_day && (last.c - q.last).abs() <= 0.0051 {
+        return true; // already has this session
+    }
+    if !same_day && !(before == Some(last.date()) && carries_on(last, q)) {
+        return false;
+    }
+    if !closed {
+        return !same_day; // complete through yesterday; today is still trading
+    }
+    let (Some(o), Some(h), Some(l), Some(v)) = (q.open, q.high, q.low, q.vol) else { return false };
+    if o * h * l * v <= 0.0 || h < l {
+        return false; // the feed clears the day's range overnight
+    }
+    if same_day {
+        bars.pop(); // saved while that session was still trading
+    }
+    bars.push(Bar::day(&q.day, o, h.max(q.last), l.min(q.last), q.last, v));
+    if bars.len() > 900 {
+        bars.remove(0);
+    }
+    true
+}
+
+/// Update every saved chart from batched quotes (100 stocks a request), so a
+/// daily scan downloads only new, split or long-unseen stocks.
+fn top_up_all(syms: &[String]) {
+    let saved: Vec<(String, Vec<Bar>)> = syms
+        .iter()
+        .filter(|s| fetchable(s))
+        .filter_map(|s| Some((s.clone(), read_bars(&cache_path(s), 60.0 * 86400.0).filter(|b| !b.is_empty())?)))
+        .collect();
+    let quotes = live::fetch_cnbc(&saved.iter().map(|s| s.0.clone()).collect::<Vec<_>>());
+    let (names, mut pairs): (Vec<String>, Vec<_>) =
+        saved.into_iter().filter_map(|(s, b)| quotes.get(&s).map(|q| (s, (b, q.clone())))).unzip();
+    let mut before: HashMap<String, Option<String>> = HashMap::new();
+    for (_, q) in &pairs {
+        if !before.contains_key(&q.day) {
+            before.insert(q.day.clone(), session_before(&pairs, &q.day));
+        }
+    }
+    let mut done = 0;
+    for (sym, (bars, q)) in names.iter().zip(&mut pairs) {
+        let closed = iso(&q.day).is_some_and(|d| now() > et_epoch(d, 16, 15) as f64);
+        if top_up(bars, q, before[&q.day].as_deref(), closed) {
+            save_bars(&cache_path(sym), bars);
+            done += 1;
+        }
+    }
+    eprintln!("alpha scan: {done} of {} saved charts brought up to date from batched quotes", names.len());
 }
 
 /// Hover previews: scan cache first, then one download at a time. Misses are
@@ -506,6 +587,7 @@ fn scan(mk: &'static str) -> Result<(), &'static str> {
     if total == 0 {
         return Err("screener feed returned no rows");
     }
+    top_up_all(&list.iter().map(|r| gs(r, "symbol").to_string()).collect::<Vec<_>>());
     let list = Arc::new(list);
     let next = Arc::new(AtomicUsize::new(0));
     let stop = Arc::new(AtomicBool::new(false));

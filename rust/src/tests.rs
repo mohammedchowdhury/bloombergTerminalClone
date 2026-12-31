@@ -1,4 +1,4 @@
-use crate::alpha::{event_study, factors, roll_max, swing, walk_forward, Ranker};
+use crate::alpha::{event_study, factors, roll_max, session_before, swing, top_up, walk_forward, Ranker};
 use crate::filings::*;
 use crate::live::{parse_cnbc, parse_fomc, parse_rss, Breaker, Quote};
 use crate::market::{Bar, Market};
@@ -291,6 +291,37 @@ fn close(a: &Value, b: &Value, path: &str) {
         }
         _ => assert_eq!(a, b, "{path}"),
     }
+}
+
+/// Saved charts grow from batched quotes, and refuse whatever does not line up.
+#[test]
+fn saved_charts_top_up_from_quotes() {
+    let bar = |d: &str, c: f64| Bar::day(d, c, c, c, c, 100.0);
+    let q = |day: &str, last: f64, prev: f64| Quote {
+        day: day.into(), open: Some(last), high: Some(last + 1.0), low: Some(last - 1.0), vol: Some(5e5), ..quote(last, prev)
+    };
+    let run = |last: Bar, q: &Quote, before: Option<&str>, closed: bool| {
+        let mut b = vec![bar("2026-12-23", 9.0), last];
+        (top_up(&mut b, q, before, closed), b)
+    };
+    let (mon, tue) = (Some("2026-12-28"), q("2026-12-29", 11.0, 10.0));
+    let (ok, b) = run(bar("2026-12-28", 10.0), &tue, mon, true);
+    assert!(ok && b.len() == 3 && b[2] == Bar::day("2026-12-29", 11.0, 12.0, 10.0, 11.0, 5e5));
+    let (ok, b) = run(bar("2026-12-28", 10.0), &tue, mon, false);
+    assert!(ok && b.len() == 2); // still trading: nothing half-finished is saved
+    let (ok, b) = run(bar("2026-12-29", 10.7), &tue, mon, true);
+    assert!(ok && b.len() == 2 && b[1].c == 11.0); // a bar saved mid-session is finished
+    assert!(run(bar("2026-12-29", 11.0), &tue, None, true).0); // already current
+    assert!(!run(bar("2026-12-28", 40.0), &tue, mon, true).0); // split
+    assert!(!run(bar("2026-12-24", 10.0), &tue, mon, true).0); // missed a day, same price by chance
+    let cleared = Quote { open: Some(0.0), high: Some(0.0), low: Some(0.0), ..tue.clone() };
+    assert!(!run(bar("2026-12-28", 10.0), &cleared, mon, true).0); // feed cleared overnight
+
+    let many = |matching: usize| -> Vec<(Vec<Bar>, Quote)> {
+        (0..40).map(|i| (vec![bar("2026-12-28", if i < matching { 10.0 } else { 12.0 })], tue.clone())).collect()
+    };
+    assert_eq!(session_before(&many(38), "2026-12-29").as_deref(), mon);
+    assert_eq!(session_before(&many(6), "2026-12-29"), None);
 }
 
 /// Factors, setups and both backtests over 60 synthetic names. The expected
