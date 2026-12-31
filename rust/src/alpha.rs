@@ -17,8 +17,9 @@ use std::sync::{mpsc, Arc, LazyLock, Mutex};
 const POOL: usize = 6;
 const BAR_TTL: f64 = 12.0 * 3600.0;
 const TOP_N: usize = 300;
-const BUDGET_S: f64 = 20.0 * 60.0;
+const BUDGET_S: f64 = 90.0 * 60.0;
 const ABORT_AFTER_FAILS: usize = 80;
+const WAITING: &str = "nasdaq asked us to slow down — the scan resumes by itself";
 const MIN_PX: f64 = 5.0;
 const MIN_LIQ: f64 = 20e6;
 
@@ -133,6 +134,7 @@ fn bars_for(sym: &str) -> Vec<Bar> {
     if let Some(b) = read_bars(&path, BAR_TTL) {
         return b;
     }
+    live::nasdaq_turn();
     let got = ["stocks", "etf"].iter().find_map(|c| live::nasdaq_history(sym, 800, c).ok().filter(|b| !b.is_empty()));
     let bars = got.filter(|b| b.len() >= 21).unwrap_or_default();
     if !bars.is_empty() {
@@ -464,10 +466,22 @@ fn make_row(r: &Value, bars: &[Bar]) -> Option<Row> {
 }
 
 fn scan(mk: &'static str) -> Result<(), &'static str> {
-    let snap = feeds::all_stocks(mk).map_err(|e| {
-        eprintln!("alpha scan: {e}");
-        "screener feed unavailable — try RESCAN later"
-    })?;
+    let begun = now();
+    let snap = loop {
+        match feeds::all_stocks(mk) {
+            Ok(s) => break s,
+            Err(_) if live::nasdaq_paused() && now() - begun < BUDGET_S => {
+                lock(&STATE).error = Some(WAITING);
+                while live::nasdaq_paused() {
+                    sleep(5.0);
+                }
+            }
+            Err(e) => {
+                eprintln!("alpha scan: {e}");
+                return Err("screener feed unavailable — try RESCAN later");
+            }
+        }
+    };
     let mut list: Vec<Value> = rows(&snap, "rows").iter().filter(|r| gf(r, "px").is_some_and(|p| p > 0.0)).cloned().collect();
     // biggest dollar volume first: partial rankings are useful early
     let dollar = |r: &Value| gf(r, "volume").unwrap_or(0.0) * gf(r, "px").unwrap_or(0.0);
@@ -477,6 +491,8 @@ fn scan(mk: &'static str) -> Result<(), &'static str> {
         let mut s = lock(&STATE);
         s.total = total;
         s.asof = gs(&snap, "asof").into();
+        s.error = None;
+        s.started = now(); // waiting for the feed does not use up the scan's time
         s.started
     };
     if total == 0 {
@@ -491,7 +507,14 @@ fn scan(mk: &'static str) -> Result<(), &'static str> {
         std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 let Some(r) = list.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
-                let bars = bars_for(gs(r, "symbol"));
+                let mut bars = bars_for(gs(r, "symbol"));
+                // refused or stalled is not a bad ticker: wait, then ask again
+                while bars.is_empty() && live::nasdaq_paused() && !stop.load(Ordering::Relaxed) {
+                    sleep(5.0);
+                    if !live::nasdaq_paused() {
+                        bars = bars_for(gs(r, "symbol"));
+                    }
+                }
                 let row = if bars.is_empty() { None } else { make_row(r, &bars) };
                 if tx.send(row).is_err() {
                     break;
@@ -501,14 +524,25 @@ fn scan(mk: &'static str) -> Result<(), &'static str> {
     }
     drop(tx);
     let hist = rows(&read_json("alpha_hist.json"), mk).to_vec();
-    let (mut got, mut failed, mut tries) = (Vec::new(), 0, 0);
+    let (mut got, mut failed, mut tries) = (Vec::new(), 0, 0usize);
     let mut stopped = None;
-    for row in rx {
-        tries += 1;
-        match row {
-            Some(r) => got.push(r),
-            None => failed += 1,
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(Some(r)) => {
+                lock(&STATE).error = None;
+                got.push(r);
+            }
+            Ok(None) => failed += 1,
+            Err(mpsc::RecvTimeoutError::Timeout) if now() - started > BUDGET_S => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if live::nasdaq_paused() {
+                    lock(&STATE).error = Some(WAITING);
+                }
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
+        tries += 1;
         if tries <= 100 && failed > ABORT_AFTER_FAILS {
             stopped = Some("upstream chart API failing — scan aborted, try RESCAN later");
         } else if now() - started > BUDGET_S {

@@ -233,6 +233,13 @@ pub fn http(url: &str, timeout: u64, ua: &str, accept: &str) -> Result<Vec<u8>, 
     read_body(req.set("User-Agent", ua).set("Accept", accept).call())
 }
 
+/// One request per connection. Nasdaq never answers a request that leaves
+/// the connection open for reuse.
+pub fn http_once(url: &str, timeout: u64, ua: &str, accept: &str) -> Result<Vec<u8>, HttpErr> {
+    let req = AGENT.get(url).timeout(Duration::from_secs(timeout)).set("Connection", "close");
+    read_body(req.set("User-Agent", ua).set("Accept", accept).call())
+}
+
 pub fn http_text(url: &str, timeout: u64) -> Res<String> {
     Ok(String::from_utf8_lossy(&http(url, timeout, BROWSER_UA, "*/*")?).into_owned())
 }

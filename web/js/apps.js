@@ -3864,7 +3864,7 @@ def('CONG', {
         if (src) src.textContent = 'FIRST SCAN IN PROGRESS — HIT ↻ IN A MINUTE';
         return;
       }
-      if (src) src.textContent = `HOUSE PTRs · SCANNED ${feed.updated || '…'} · ${feed.count} FILINGS`;
+      if (src) src.textContent = `HOUSE PTRs · SCANNED ${feed.updated || '…'} · ${feed.count} TRADES`;
 
       const topBody = body.querySelector('[data-c="top"]');
       if (topBody) {

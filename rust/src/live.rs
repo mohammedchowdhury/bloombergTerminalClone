@@ -249,12 +249,13 @@ pub fn fetch_fomc() -> Res<Vec<NaiveDate>> {
 // --- Nasdaq ------------------------------------------------------------------
 
 /// Nasdaq stops answering (every read times out) once it decides we ask too
-/// fast, or does not like the client. After a few stalls in a row, fail
+/// fast. After a few stalls in a row, fail
 /// instantly for a while; the pause doubles up to half an hour.
 #[derive(Default)]
 pub struct Breaker {
     fails: u32,
     trips: u32,
+    refused: bool,
     until: f64,
 }
 
@@ -265,8 +266,20 @@ impl Breaker {
         now() < self.until
     }
 
+    /// The feed said "slow down": wait 5 minutes, then longer each time it
+    /// still refuses, up to 40.
+    pub fn refused(&mut self) {
+        if !self.is_open() {
+            self.until = now() + 300.0 * f64::from(1 << self.trips.min(3));
+            self.trips += 1;
+        }
+        self.refused = true;
+    }
+
     pub fn note(&mut self, ok: bool) {
-        if ok {
+        if self.refused && self.is_open() {
+            // replies still in flight do not lift a rate limit
+        } else if ok {
             *self = Breaker::default();
         } else if !self.is_open() {
             self.fails += 1;
@@ -279,17 +292,40 @@ impl Breaker {
     }
 }
 
-static NASDAQ: Mutex<Breaker> = Mutex::new(Breaker { fails: 0, trips: 0, until: 0.0 });
+static NASDAQ: Mutex<Breaker> = Mutex::new(Breaker { fails: 0, trips: 0, refused: false, until: 0.0 });
+
+/// Nasdaq does not answer the longer browser string the other feeds get.
+const NASDAQ_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36";
 
 /// Every Nasdaq request goes through here and shares the breaker.
 pub fn nasdaq_json(url: &str, timeout: u64) -> Res<Value> {
     if lock(&NASDAQ).is_open() {
-        return Err("nasdaq: paused after repeated timeouts".into());
+        return Err("nasdaq: paused after timeouts or a rate limit".into());
     }
-    let got = http(url, timeout, BROWSER_UA, "application/json");
-    // an HTTP error is an answer: the ticker is the problem, not the feed
-    lock(&NASDAQ).note(!matches!(&got, Err(e) if e.status.is_none()));
+    let got = http_once(url, timeout, NASDAQ_UA, "application/json");
+    match &got {
+        Err(e) if e.status == Some(403) || e.status == Some(429) => lock(&NASDAQ).refused(),
+        Err(e) if e.status.is_none() => lock(&NASDAQ).note(false),
+        // any other HTTP error is an answer: the ticker is the problem, not the feed
+        _ => lock(&NASDAQ).note(true),
+    }
     serde_json::from_slice(&got?).map_err(|e| e.to_string())
+}
+
+pub fn nasdaq_paused() -> bool {
+    lock(&NASDAQ).is_open()
+}
+
+/// Space bulk downloads two a second: about 1,500 in a minute got refused.
+pub fn nasdaq_turn() {
+    static NEXT: Mutex<f64> = Mutex::new(0.0);
+    let wait = {
+        let mut next = lock(&NEXT);
+        let at = next.max(now());
+        *next = at + 0.5;
+        at - now()
+    };
+    sleep(wait);
 }
 
 fn nasdaq_chart(ticker: &str, class: &str, extra: &str) -> Res<Vec<Value>> {

@@ -34,9 +34,9 @@ SEC_USER_AGENT="Your Name you@example.com" ./run.sh   # recommended — SEC reje
 > simulated news wire and economic calendar are switched off. Set `BLOOM_DATA=auto` if
 > you want the simulated scaffold back for offline exploration.
 
-> **Known gap.** Nasdaq's API does not answer this server's HTTP client. The full-market
-> `EQS` download, new `ALPHA`/`QULL` scans and the earnings/dividend calendar are therefore
-> unavailable, and US stock charts depend on Yahoo's rate-limited feed.
+> **Scan pace.** Nasdaq refuses bulk downloads that come too fast, so the first `ALPHA`/`QULL`
+> scan runs at about two stocks a second (roughly 35 minutes for NASDAQ), and pauses and resumes by
+> itself if Nasdaq says to slow down. Later scans reuse bars saved in the last 12 hours.
 
 ## What you get
 

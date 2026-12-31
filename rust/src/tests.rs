@@ -138,6 +138,9 @@ fn breaker_opens_after_repeated_stalls() {
     assert!(b.is_open());
     b.note(true); // a request already in flight got through
     assert!(!b.is_open());
+    b.refused(); // rate limited: a reply still in flight does not lift it
+    b.note(true);
+    assert!(b.is_open());
 }
 
 #[test]
@@ -328,4 +331,56 @@ fn scanner_matches_golden_answers() {
     close(&want["setups"], &json!(tags), "setups");
     close(&want["walk"], &walk_forward(&series), "walk");
     close(&want["events"], &event_study(&series), "events");
+}
+
+/// Raw bytes in, whole response out, over a real socket.
+fn talk(port: u16, raw: &[u8]) -> String {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    let _ = s.write_all(raw); // the server may refuse and close mid-write
+    let _ = s.shutdown(std::net::Shutdown::Write);
+    let mut out = Vec::new();
+    let _ = s.read_to_end(&mut out);
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[test]
+fn http_server_survives_hostile_traffic() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || crate::server::serve(l, true));
+    let get = |p: &str, extra: &str| talk(port, format!("GET {p} HTTP/1.1\r\nHost: localhost\r\n{extra}\r\n").as_bytes());
+    let post = |body: &str, extra: &str| {
+        talk(port, format!("POST /api/prefs HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n{extra}\r\n{body}", body.len()).as_bytes())
+    };
+    let is = |r: String, code: &str| assert!(r.starts_with(&format!("HTTP/1.1 {code}")), "want {code}, got {}", head(&r, 200));
+    is(get("/", ""), "200");
+    is(get("/../Cargo.toml", ""), "404");
+    is(get("/%2e%2e/%2e%2e/etc/passwd", ""), "404");
+    is(get("/api/nope", ""), "404");
+    is(get("/api/quotes?symbols=%ff%00,,,%F0%9F%98%80%20Curncy,AAAAAA%20Curncy", ""), "200");
+    is(get("/api/history?symbol=&range=%00", ""), "404");
+    is(get("/api/alerts/add?symbol=AAPL%20US%20Equity&op=%3E&px=NaN", ""), "400");
+    is(get("/api/alerts/clear", "Sec-Fetch-Site: cross-site\r\n"), "403");
+    is(talk(port, b"GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n"), "403");
+    is(talk(port, b"DELETE / HTTP/1.1\r\nHost: localhost\r\n\r\n"), "501");
+    for bad in ["", "[]", "{", "{\"key\":1}", "{\"key\":\"\"}"] {
+        is(post(bad, ""), "400");
+    }
+    is(post("{\"key\":\"t\",\"value\":[1]}", ""), "200");
+    is(post("{\"key\":\"t\"}", "Origin: https://evil.example\r\n"), "403");
+    is(talk(port, b"POST /api/prefs HTTP/1.1\r\nHost: localhost\r\nContent-Length: 99999999\r\n\r\n"), "413");
+    is(talk(port, b"POST /api/prefs HTTP/1.1\r\nHost: localhost\r\nContent-Length: -5\r\n\r\n"), "400");
+    is(talk(port, b"POST /api/prefs HTTP/1.1\r\nHost: localhost\r\nContent-Length: 50\r\n\r\nshort"), "408");
+    // garbage, a cut-off request and an endless header must only cost their own connection
+    talk(port, &[0xff; 3000]);
+    talk(port, b"GET / HT");
+    talk(port, format!("GET / HTTP/1.1\r\nX: {}", "a".repeat(200_000)).as_bytes());
+    let all: Vec<usize> = (0..200).collect();
+    let ok = par_map(&all, 20, |i| {
+        let p = ["/api/status", "/api/screen", "/api/bonds", "/js/main.js", "/api/wirp", "/api/prefs?key=t"][i % 6];
+        get(p, "Connection: close\r\n").starts_with("HTTP/1.1 200")
+    });
+    assert!(ok.iter().all(|x| *x));
 }

@@ -19,7 +19,11 @@ pub fn all_stocks(market: &str) -> Res<Arc<Value>> {
         }
     }
     let venue = if mk == "nasdaq" { "&exchange=NASDAQ" } else { "" };
-    let d = nasdaq_json(&format!("https://api.nasdaq.com/api/screener/stocks?download=true{venue}"), 30)?;
+    let d = match nasdaq_json(&format!("https://api.nasdaq.com/api/screener/stocks?download=true{venue}"), 30) {
+        Ok(d) => d,
+        // an outage shows the last good copy: its "asof" says how old it is
+        Err(e) => return lock(&CACHE).get(mk).map(|c| c.1.clone()).ok_or(e),
+    };
     let out: Vec<Value> = rows(&d["data"], "rows").iter().filter_map(screener_row).collect();
     let asof = Some(gs(&d["data"], "asof")).filter(|s| !s.is_empty()).unwrap_or(gs(&d["data"]["table"], "asof"));
     let p = Arc::new(json!({"source": "live", "asof": asof, "count": out.len(), "rows": out, "market": mk,
@@ -147,13 +151,14 @@ pub fn parse_fred(text: &str) -> Obs {
     text.lines().skip(1).filter_map(one).collect()
 }
 
-/// FRED's CDN stalls most HTTP libraries but answers curl, so use curl.
+/// FRED's CDN only answers clients that say they are curl-compatible.
+const FRED_UA: &str = "curl/8.7.1 (compatible; bloomterm/1.0)";
+
 fn fred(id: &str, days: i64) -> Obs {
     let url = format!("https://fred.stlouisfed.org/graph/fredgraph.csv?id={id}&cosd={}", add_days(today(), -days));
     for _ in 0..2 {
-        // --fail: an HTML error page must not parse as an empty success
-        if let Ok(o) = std::process::Command::new("curl").args(["-s", "--fail", "-m", "20", &url]).output() {
-            let obs = parse_fred(&String::from_utf8_lossy(&o.stdout));
+        if let Ok(b) = http(&url, 20, FRED_UA, "*/*") {
+            let obs = parse_fred(&String::from_utf8_lossy(&b));
             if !obs.is_empty() {
                 return obs;
             }
