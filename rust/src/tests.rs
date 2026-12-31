@@ -373,6 +373,21 @@ fn scanner_matches_golden_answers() {
     }
 }
 
+/// Pump and dumps: a one-day double, or a run out of nowhere.
+#[test]
+fn pumps_are_spotted() {
+    let why = |c: &[f64], v: &[f64]| Cols { o: c, h: c, l: c, c, v }.pump(c.len() - 1);
+    let (flat, busy) = (vec![20.0; 150], vec![1e6; 150]);
+    assert_eq!(why(&flat, &busy), None);
+    let jump = |day: usize, to: f64| (0..150).map(|i| if i < day { 20.0 } else { to }).collect::<Vec<f64>>();
+    assert_eq!(why(&jump(140, 41.0), &busy), Some("DOUBLED IN A DAY"));
+    assert_eq!(why(&jump(140, 32.0), &busy), None); // +60% can be a real earnings gap
+    assert_eq!(why(&jump(80, 41.0), &busy), None); // more than three months ago
+    let woke: Vec<f64> = (0..150).map(|i| if i < 135 { 2e4 } else { 9e6 }).collect();
+    assert_eq!(why(&flat, &woke), Some("BARELY TRADED BEFORE"));
+    assert_eq!(why(&flat[..60], &busy[..60]), None); // a new listing that trades
+}
+
 /// A penny stock that later reverse-split must not pass as a $60 stock.
 #[test]
 fn study_prices_undo_later_splits() {

@@ -1462,7 +1462,8 @@ def('QULL', {
         <span class="dim" style="padding:0 6px">·</span><span class="lbl">EXTRAS</span>
         ${QULL_EXTRAS.map(s => `<span class="cy qf" data-c="qf" data-v="${s}">${s}</span><span class="dim">·</span>`).join('')}
         <span class="cy qf" data-c="qf" data-v="MOMENTUM" title="every scanned name ranked by our own momentum score">MOMENTUM</span><span class="dim">·</span>
-        <span class="cy qf" data-c="qf" data-v="TT" title="passes the trend template">TREND</span>
+        <span class="cy qf" data-c="qf" data-v="TT" title="passes the trend template">TREND</span><span class="dim">·</span>
+        <span class="cy qf" data-c="qf" data-v="PUMPS" title="suspected pump and dumps, hidden from every other list">PUMPS</span>
         <input data-c="fq" spellcheck="false" autocomplete="off" placeholder="FILTER" maxlength="24">
       </div>
       <div class="alpha-method" data-c="mbox" hidden>
@@ -1482,6 +1483,7 @@ def('QULL', {
           <tr><td class="k">HTF</td><td class="v">High tight flag: doubled in ~2 months and within 25% of the high. He mentions it as a breakout variation</td></tr>
           <tr><td class="k">MOMENTUM</td><td class="v">Our own 0–100 score: setup, 5-day gain, tightness, volume, distance from the high, range</td></tr>
           <tr><td class="k">TREND</td><td class="v">Price &gt; SMA50 &gt; SMA200, SMA200 rising, ≥30% above the 52-week low, within 25% of the high. Required for PULLBACK and HTF</td></tr>
+          <tr><td class="k">PUMPS</td><td class="v">Ours: suspected pump and dumps, hidden from every other list. At least doubled in one day within 3 months, or typically traded under $2M a day 1–3 months ago. It can hide a real mover, so look here too</td></tr>
           <tr><td class="k">BASE GATES</td><td class="v">Ours: price ≥ $5 and ≥ $20M traded a day</td></tr>
         </table>
         <div class="alpha-note">He enters on the first minutes of trading; this scan reads daily charts, so it finds candidates, not entries. [ours] marks numbers he does not give. Not his scans, not affiliated with him, not advice.</div>
@@ -1502,7 +1504,7 @@ def('QULL', {
     const markFilter = () => $$('.qf', body).forEach(c =>
       c.classList.toggle('on', c.dataset.v === filter));
     const match = r =>
-      (filter === 'ALL' ? r.setups.length > 0
+      (filter === 'PUMPS' ? r.pump : r.pump ? false : filter === 'ALL' ? r.setups.length > 0
         : filter === 'TT' ? r.tt : filter === 'LEADERS' ? (r.lead || []).length > 0 : r.setups.includes(filter))
       && (!query || r.sym.includes(query) || r.name.toUpperCase().includes(query));
 
@@ -1529,7 +1531,7 @@ def('QULL', {
         wrap.querySelector('[data-c="qbtt"]').innerHTML = '';
         return;
       }
-      const order = ['EP', 'EP FLAT', 'BREAKOUT', 'FLAT TOP', 'LEADERS', 'PARA SHORT', 'OLD BREAKOUT', 'OLD FLAT TOP', 'BURST', 'PULLBACK', 'HTF'];
+      const order = ['EP', 'EP FLAT', 'BREAKOUT', 'FLAT TOP', 'LEADERS', 'PARA SHORT', 'PUMPS REMOVED', 'OLD BREAKOUT', 'OLD FLAT TOP', 'BURST', 'PULLBACK', 'HTF'];
       const rows = order.filter(s => bt.setups[s]).map(s => ({ s, x: bt.setups[s] }));
       wrap.querySelector('[data-c="qbtt"]').innerHTML = `
         <table class="t"><thead><tr>
@@ -1558,7 +1560,7 @@ def('QULL', {
         return `SCANNING ${mk} — ${st.done}/${st.total} · FAILED ${st.failed} · ${(st.results || []).length} NAMES SO FAR · TABLE UPDATES LIVE`;
       }
       const head = (st.results || []).length
-        ? `${st.results.filter(r => r.setups.length).length} SETUP MATCHES · ${st.results.filter(r => (r.lead || []).length).length} LEADERS · ${mk}` : `NO MATCHES YET — HIT RESCAN`;
+        ? `${st.results.filter(r => !r.pump && r.setups.length).length} SETUP MATCHES · ${st.results.filter(r => !r.pump && (r.lead || []).length).length} LEADERS · ${st.results.filter(r => r.pump).length} PUMPS HIDDEN · ${mk}` : `NO MATCHES YET — HIT RESCAN`;
       const t = st.finished ? new Date(st.finished * 1000).toLocaleTimeString('en-US', { hour12: false }) : '';
       const err = st.error ? ` · ${st.error}` : '';
       return `${head}${err}${t ? ' · ' + t : ''}`;
@@ -1571,7 +1573,8 @@ def('QULL', {
         return `<b title="gapped ${r.ep.gap}% on ${r.ep.volX}× volume, ${when}">EP +${r.ep.gap}%${r.ep.flat ? ' FLAT' : ''}</b>`;
       });
       const lead = (r.lead || []).length ? `<span class="dim" title="top 2% over these periods">LEADER ${r.lead.map(esc).join('/')}</span>` : '';
-      return [...tags, lead].filter(Boolean).join(' · ') || '<span class="dim">—</span>';
+      const pump = r.pump ? `<span class="dn">${esc(r.pump)}</span>` : '';
+      return [pump, ...tags, lead].filter(Boolean).join(' · ') || '<span class="dim">—</span>';
     };
 
     function renderTable(st) {
@@ -1680,11 +1683,11 @@ def('QULL', {
       } else if (c === 'rescan') {
         rescan();
       } else if (c === 'csv' && lastSt && ((lastSt.results || []).length || (lastSt.para || []).length)) {
-        const csv = [['TICKER', 'NAME', 'SETUPS', 'LEADER', 'EP_GAP_PCT', 'EP_SESSIONS_AGO', 'TREND_PASS', 'MOMENTUM_SCORE', 'LAST', 'DAY_CHG_PCT',
+        const csv = [['TICKER', 'NAME', 'SETUPS', 'LEADER', 'PUMP_RISK', 'EP_GAP_PCT', 'EP_SESSIONS_AGO', 'TREND_PASS', 'MOMENTUM_SCORE', 'LAST', 'DAY_CHG_PCT',
           'GAIN_1M_PCT', 'GAIN_3M_PCT', 'ADR_PCT', 'ATR_PCT', 'AVG_USD_VOL', 'OFF_52W_HIGH_PCT', 'VOL_VS_50D', 'ONFEED']];
         const src = filter === 'MOMENTUM' ? (lastSt.para || []) : (lastSt.results || []);
         for (const r of src) {
-          csv.push([r.sym, r.name, (r.setups || []).join('|'), (r.lead || []).join('|'), r.ep?.gap ?? '', r.ep?.age ?? '', r.tt ? 'Y' : 'N', r.pscore ?? '',
+          csv.push([r.sym, r.name, (r.setups || []).join('|'), (r.lead || []).join('|'), r.pump || '', r.ep?.gap ?? '', r.ep?.age ?? '', r.tt ? 'Y' : 'N', r.pscore ?? '',
             r.px, r.pct, r.g1m, r.g3m, r.adrPct, r.atrPct, r.advUsd, r.offHi, r.volX, r.onfeed ? 'Y' : 'N']);
         }
         downloadCSV('qull_scanner.csv', csv);

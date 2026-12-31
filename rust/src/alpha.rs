@@ -540,6 +540,18 @@ impl Cols<'_> {
         Some(Ep { gap, volx, flat: t > 63 && quiet(63) && quiet(126) })
     }
 
+    /// Why this looks like a pump and dump, if it does (OURS). It doubled in one
+    /// day within three months, or hardly traded before the current run.
+    pub fn pump(&self, t: usize) -> Option<&'static str> {
+        if (t.saturating_sub(62).max(1)..=t).any(|i| self.c[i] >= 2.0 * self.c[i - 1]) {
+            return Some("DOUBLED IN A DAY");
+        }
+        // a typical day one to three months ago; the last month may be the pump
+        let mut usd: Vec<f64> = (t.saturating_sub(70)..t.saturating_sub(20)).map(|i| self.c[i] * self.v[i]).collect();
+        usd.sort_by(f64::total_cmp);
+        (usd.len() >= 20 && usd[usd.len() / 2] < 2e6).then_some("BARELY TRADED BEFORE")
+    }
+
     /// Parabolic short: stretched 50%+ (300%+ for smaller names) within three
     /// weeks and up three or more days in a row.
     pub fn para_short(&self, t: usize, adv_usd: f64) -> bool {
@@ -581,6 +593,7 @@ pub struct Swing {
     base: Option<&'static str>,
     ep: Option<(Ep, usize)>,
     short: bool,
+    pump: Option<&'static str>,
 }
 
 /// `live` is the streaming price when the name is on the feed.
@@ -635,6 +648,7 @@ pub fn swing(bars: &[Bar], live: Option<f64>) -> Option<Swing> {
         s.base = k.base(n - 1);
         s.ep = (0..EP_RECENT).find_map(|age| Some((k.ep(n - 1 - age)?, age)));
         s.short = k.para_short(n - 1, adv20 * p);
+        s.pump = k.pump(n - 1);
         if !s.shapes.is_empty() {
             s.off_hi = Some(rd((p / pit.hi52 - 1.0) * 100.0, 1));
             s.atr = Some(rd(mean(&trs) / p * 100.0, 2));
@@ -823,7 +837,7 @@ fn publish(got: &[Row], done: usize, total: usize, failed: usize, hist: &[Value]
     let (g5, rng5) = (col(|r| r.s.g5), col(|r| r.s.rng5));
     let (volx, atr) = (col(|r| r.s.volx), col(|r| r.s.atr));
     let past = |r: &Row, d: usize, i: usize| r.s.lead.get(d).and_then(|g| g[i]);
-    let cuts: Vec<[f64; 3]> = (0..=LED).map(|d| [0, 1, 2].map(|i| lead_cut(got.iter().filter_map(|r| past(r, d, i)).collect()))).collect();
+    let cuts: Vec<[f64; 3]> = (0..=LED).map(|d| [0, 1, 2].map(|i| lead_cut(got.iter().filter(|r| r.s.pump.is_none()).filter_map(|r| past(r, d, i)).collect()))).collect();
     struct Scored<'a> {
         r: &'a Row,
         lead: Vec<&'static str>,
@@ -888,7 +902,7 @@ fn publish(got: &[Row], done: usize, total: usize, failed: usize, hist: &[Value]
         let miss: Vec<&str> = TT.iter().zip(w.tt).filter(|(_, ok)| tagged && !ok).map(|(n, _)| *n).take(2).collect();
         let mut o = json!({
             "sym": r.sym, "disp": r.disp, "name": r.name, "onfeed": r.disp.is_some(), "sect": r.sect, "pscore": s.para,
-            "setups": s.tags, "lead": s.lead, "adrPct": w.adr,
+            "setups": s.tags, "lead": s.lead, "pump": w.pump, "adrPct": w.adr,
             "ep": w.ep.map(|(e, age)| json!({"gap": rd(e.gap * 100.0, 1), "volX": rd(e.volx, 1), "flat": e.flat, "age": age})),
             "tt": tagged && w.tt.iter().all(|x| *x), "ttMiss": miss,
             "g1m": round_opt(w.g1m, 1), "g3m": round_opt(w.g3m, 1), "atrPct": w.atr, "advUsd": ri(w.adv_usd),
@@ -901,10 +915,10 @@ fn publish(got: &[Row], done: usize, total: usize, failed: usize, hist: &[Value]
     };
     let mut tagged: Vec<&Scored> = ranked.iter().filter(|s| !s.tags.is_empty() || !s.lead.is_empty()).collect();
     let g3 = |s: &Scored| s.r.s.g3m.unwrap_or(f64::NEG_INFINITY);
-    // his own setups first, then the strongest three months
+    // suspected pumps last, his own setups first, then the strongest three months
     let his = |s: &Scored| s.tags.iter().filter(|t| !EXTRAS.contains(t)).count();
-    tagged.sort_by(|a, b| his(b).cmp(&his(a)).then(g3(b).total_cmp(&g3(a))));
-    let mut para: Vec<&Scored> = ranked.iter().collect();
+    tagged.sort_by(|a, b| a.r.s.pump.is_some().cmp(&b.r.s.pump.is_some()).then(his(b).cmp(&his(a))).then(g3(b).total_cmp(&g3(a))));
+    let mut para: Vec<&Scored> = ranked.iter().filter(|s| s.r.s.pump.is_none()).collect();
     para.sort_by_key(|s| -s.para);
     let qull = tagged.into_iter().take(400).map(swing_row).collect();
     let para = para.into_iter().take(100).map(swing_row).collect();
@@ -1225,7 +1239,7 @@ pub fn event_study(series: &[Vec<Bar>], splits: &[Splits]) -> Value {
     // who led on each past day, judged only on what was known that day
     let mut gains = vec![[vec![], vec![], vec![]]; n];
     for (k, a) in names.iter().enumerate() {
-        for t in (21..a.c.len()).filter(|t| gate(k, *t)) {
+        for t in (21..a.c.len()).filter(|t| gate(k, *t) && a.cols().pump(*t).is_none()) {
             for (g, all) in a.cols().lead_gains(t).into_iter().zip(&mut gains[a.first + t]) {
                 all.extend(g);
             }
@@ -1285,6 +1299,12 @@ pub fn event_study(series: &[Vec<Bar>], splits: &[Splits]) -> Value {
             let adv = avg(pv, 20, t + 1).unwrap_or(0.0) * c[t];
             if chart.para_short(t, adv) {
                 tags.push("PARA SHORT");
+            }
+            // the old rules stay as they were, for comparison
+            let old = |s: &&str| s.starts_with("OLD ");
+            if !tags.iter().all(|s| old(&s)) && chart.pump(t).is_some() {
+                tags.retain(|s| old(&s));
+                tags.push("PUMPS REMOVED");
             }
             if tags.is_empty() {
                 continue;
