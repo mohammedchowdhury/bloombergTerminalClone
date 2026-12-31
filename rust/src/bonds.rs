@@ -1,31 +1,38 @@
-//! Fixed income: a small bond universe priced off the live Treasury curve.
-//! Every quote re-derives yield (curve leg + spread) and runs semiannual bond
-//! math, so bonds move with the curve. Educational pricing.
+//! US Treasuries. Price, yield, coupon and maturity are the live quotes; the
+//! risk figures (duration, DV01, convexity) are standard maths on those.
 
+use crate::live::Quote;
 use crate::market::{market, Market};
 use crate::util::*;
-use chrono::NaiveDate;
+use chrono::{Datelike, Days, Months, NaiveDate};
 
-pub struct Meta {
+/// The benchmark issue behind a tenor, as the feed last described it.
+#[derive(Default)]
+pub struct Terms {
+    pub years: u32,
     pub coupon: f64,
     pub maturity: NaiveDate,
-    pub curve: String,
-    pub spread_bp: f64,
+    pub yld: f64,
+    pub yld_prev: f64,
 }
 
-impl Meta {
-    pub fn from_row(r: &Value) -> Meta {
-        Meta {
-            coupon: r[13].as_f64().unwrap_or(0.0),
-            maturity: r[14].as_str().and_then(iso).unwrap_or_default(),
-            curve: r[15].as_str().unwrap_or("").into(),
-            spread_bp: r[16].as_f64().unwrap_or(0.0),
-        }
-    }
+/// What the quote feed says about a bond, beyond its yield.
+#[derive(Clone, Debug)]
+pub struct BondQuote {
+    pub coupon: f64,
+    pub maturity: NaiveDate,
+    pub px: f64,
+    pub prev: Option<f64>,
 }
 
+/// Coupons of a bond maturing at month end fall on month ends.
 fn minus_six_months(d: NaiveDate) -> NaiveDate {
-    d.checked_sub_months(chrono::Months::new(6)).unwrap_or(d)
+    let month_end = |d: NaiveDate| d.checked_add_days(Days::new(1)).is_some_and(|n| n.day() == 1);
+    let mut p = d.checked_sub_months(Months::new(6)).unwrap_or(d);
+    while month_end(d) && !month_end(p) {
+        p = add_days(p, 1);
+    }
+    p
 }
 
 /// Remaining semiannual coupon dates; the last one is the maturity.
@@ -42,7 +49,6 @@ pub fn schedule(maturity: NaiveDate, today: NaiveDate) -> Vec<NaiveDate> {
 
 #[derive(Clone, Copy)]
 pub struct Priced {
-    pub dirty: f64,
     pub clean: f64,
     pub accrued: f64,
     pub mac: f64,
@@ -52,7 +58,7 @@ pub struct Priced {
 /// Price per 100 face. `y` is a decimal yield.
 pub fn price(y: f64, coupon: f64, sched: &[NaiveDate], today: NaiveDate) -> Priced {
     let Some(&next) = sched.first() else {
-        return Priced { dirty: 100.0, clean: 100.0, accrued: 0.0, mac: 0.0, conv: 0.0 };
+        return Priced { clean: 100.0, accrued: 0.0, mac: 0.0, conv: 0.0 };
     };
     let prev = minus_six_months(next);
     let f = ((today - prev).num_days() as f64 / ((next - prev).num_days().max(1)) as f64).clamp(0.0, 1.0);
@@ -66,7 +72,7 @@ pub fn price(y: f64, coupon: f64, sched: &[NaiveDate], today: NaiveDate) -> Pric
         c += t * (t + 0.5) * pv;
     }
     let per = |x: f64| if dirty != 0.0 { x / dirty } else { 0.0 };
-    Priced { dirty, clean: dirty - accrued, accrued, mac: per(w), conv: per(c) / (disc * disc) }
+    Priced { clean: dirty - accrued, accrued, mac: per(w), conv: per(c) / (disc * disc) }
 }
 
 /// (years from today, cash) for each remaining payment.
@@ -79,89 +85,57 @@ fn flows(coupon: f64, sched: &[NaiveDate], today: NaiveDate) -> Vec<(f64, f64)> 
     sched.iter().enumerate().map(pay).collect()
 }
 
-struct Calc {
-    y: f64,
-    p: Priced,
-    mod_dur: f64,
-    dv01: f64,
-    sched: Vec<NaiveDate>,
-    source: &'static str,
-}
-
 impl Market {
-    /// The curve leg is a rate, never a bond, so this cannot recurse. A leg
-    /// without a real quote means no price.
-    fn compute(&self, sym: &str) -> Option<Calc> {
-        let b = &self.bonds[sym];
-        let leg = self.uni.get(&b.curve).filter(|i| i.is_real())?;
-        let y = leg.px + b.spread_bp / 100.0;
-        let sched = schedule(b.maturity, today());
-        let p = price(y / 100.0, b.coupon, &sched, today());
-        let mod_dur = p.mac / (1.0 + y / 200.0);
-        Some(Calc { y, p, mod_dur, dv01: p.dirty * mod_dur * 0.0001, sched, source: leg.source })
+    /// Push one real Treasury quote: `q.last` is the yield, the price is its own.
+    pub fn apply_bond(&mut self, sym: &str, q: &Quote) {
+        let (Some(b), Some(t)) = (&q.bond, self.bonds.get_mut(sym)) else { return };
+        (t.coupon, t.maturity, t.yld, t.yld_prev) = (b.coupon, b.maturity, q.last, q.prev.unwrap_or(q.last));
+        let ins = &mut self.uni[sym];
+        (ins.px, ins.prev_close, ins.source, ins.ts) = (b.px, b.prev.unwrap_or(b.px), "live", now());
     }
 
-    pub fn bond_quote(&mut self, sym: &str, desc: bool) -> Option<Value> {
-        let c = self.compute(sym)?;
-        let b = &self.bonds[sym];
-        // previous close / open / extremes come from the leg's own, so the
-        // bond's change is the curve's real change; price moves against yield
-        let at = |y: f64| rd(price((y + b.spread_bp / 100.0) / 100.0, b.coupon, &c.sched, today()).clean, 2);
-        let px = rd(c.p.clean, 2);
-        let i = &self.uni[&b.curve];
-        let (prev, open, high, low) = (at(i.prev_close), at(i.open), at(i.low).max(px), at(i.high).min(px));
-        let y_prev = i.prev_close + b.spread_bp / 100.0;
-        let chg = px - prev;
-        let ins = &self.uni[sym];
-        let mut q = json!({
-            "symbol": sym, "name": ins.name, "kind": "bond", "sector": ins.sector, "exch": ins.exch,
-            "ccy": "USD", "dec": 2, "unit": "", "region": "",
-            "px": px, "chg": rd(chg, 3), "pct": if prev != 0.0 { rd(chg / prev * 100.0, 3) } else { 0.0 },
-            "open": open, "high": high, "low": low, "prev_close": prev, "volume": 0, "yhigh": null, "ylow": null,
-            "cap": 0, "shares": 0, "pe": null, "dy": null,
-            "source": c.source, "ts": now() as i64,
-            "coupon": b.coupon, "maturity": b.maturity.to_string(), "freq": 2, "yld": rd(c.y, 3),
-            "yld_chg_bp": rd((c.y - y_prev) * 100.0, 1), "spread_bp": b.spread_bp, "curve": b.curve,
-            "accrued": rd(c.p.accrued, 3), "mac_dur": rd(c.p.mac, 3), "mod_dur": rd(c.mod_dur, 3),
-            "dv01": rd(c.dv01, 4), "convexity": rd(c.p.conv, 2),
-            "next_coupon": c.sched.first().map(|d| d.to_string()), "dirty_px": rd(c.p.dirty, 3),
-        });
-        if desc {
-            let sign = if b.spread_bp >= 0.0 { "+" } else { "" };
-            q["desc"] = json!(format!(
-                "{}. Pays {:?}% semiannually, matures {}. Yield derived from {} {sign}{}bp.",
-                ins.name, b.coupon, b.maturity, b.curve, b.spread_bp
-            ));
-        }
-        let ins = &mut self.uni[sym];
-        (ins.px, ins.prev_close, ins.open, ins.high, ins.low, ins.source) = (px, prev, open, high, low, c.source);
-        Some(q)
+    pub fn bond_quote(&self, sym: &str) -> Option<Value> {
+        let (i, b) = (self.uni.get(sym).filter(|i| i.is_real())?, self.bonds.get(sym)?);
+        let (sched, p) = analytics(b);
+        let (px, chg) = (i.px, i.px - i.prev_close);
+        let mod_dur = p.mac / (1.0 + b.yld / 200.0);
+        Some(json!({
+            "symbol": sym, "name": format!("{} {}% {}", i.name, b.coupon, b.maturity), "kind": "bond", "sector": i.sector,
+            "exch": i.exch, "ccy": i.ccy, "dec": i.dec, "unit": "", "region": "",
+            "px": px, "chg": rd(chg, 3), "pct": if i.prev_close != 0.0 { rd(chg / i.prev_close * 100.0, 3) } else { 0.0 },
+            "open": null, "high": null, "low": null, "prev_close": i.prev_close, "volume": null, "yhigh": null, "ylow": null,
+            "cap": null, "pe": null, "dy": null, "source": i.source, "ts": i.ts as i64,
+            "coupon": b.coupon, "maturity": b.maturity.to_string(), "freq": 2, "yld": rd(b.yld, 3),
+            "yld_chg_bp": rd((b.yld - b.yld_prev) * 100.0, 1),
+            "accrued": rd(p.accrued, 3), "mac_dur": rd(p.mac, 3), "mod_dur": rd(mod_dur, 3),
+            "dv01": rd((px + p.accrued) * mod_dur * 0.0001, 4), "convexity": rd(p.conv, 2),
+            "next_coupon": sched.first().map(|d| d.to_string()), "n_coupons": sched.len(), "dirty": rd(px + p.accrued, 3),
+            "desc": format!("Current {}-year benchmark. Pays {}% semiannually, matures {}.", b.years, b.coupon, b.maturity),
+        }))
     }
 }
 
-/// YAS payload: analytics, cash flows and price/yield sensitivity.
+/// Remaining coupons and risk at the quoted yield. A new issue can be quoted
+/// before it settles: nothing is paid or accrued up to its issue date.
+fn analytics(b: &Terms) -> (Vec<NaiveDate>, Priced) {
+    let issued = b.maturity.checked_sub_months(Months::new(12 * b.years)).unwrap_or_default();
+    let mut sched = schedule(b.maturity, today());
+    sched.retain(|d| *d > issued);
+    let p = price(b.yld / 100.0, b.coupon, &sched, today());
+    (sched, p)
+}
+
+/// YAS payload: the quote plus cash flows and price/yield sensitivity.
 pub fn analysis(sym: &str) -> Option<Value> {
     let m = market();
-    let b = m.bonds.get(sym)?;
-    let c = m.compute(sym)?;
-    let cash: Vec<Value> = flows(b.coupon, &c.sched, today())
-        .into_iter()
-        .zip(&c.sched)
-        .map(|((t, cf), d)| {
-            json!({"date": d.to_string(), "cf": rd(cf, 4), "t": rd(t, 2),
-                   "pv": rd(cf / (1.0 + c.y / 200.0).powf(2.0 * t), 4)})
-        })
-        .collect();
-    let sens: Vec<Value> = (-200..=200)
-        .step_by(25)
-        .map(|bp| json!([bp, rd(price((c.y + bp as f64 / 100.0) / 100.0, b.coupon, &c.sched, today()).clean, 3)]))
-        .collect();
-    Some(json!({
-        "symbol": sym, "name": m.uni[sym].name, "coupon": b.coupon, "maturity": b.maturity.to_string(),
-        "freq": 2, "spread_bp": b.spread_bp, "curve": b.curve, "yld": rd(c.y, 3), "clean": rd(c.p.clean, 3),
-        "dirty": rd(c.p.dirty, 3), "accrued": rd(c.p.accrued, 3), "mac_dur": rd(c.p.mac, 3),
-        "mod_dur": rd(c.mod_dur, 3), "dv01": rd(c.dv01, 4), "convexity": rd(c.p.conv, 2),
-        "next_coupon": c.sched.first().map(|d| d.to_string()), "n_coupons": c.sched.len(),
-        "cashflows": cash, "sensitivity": sens, "source": c.source,
-    }))
+    let mut out = m.bond_quote(sym)?;
+    let b = &m.bonds[sym];
+    let (sched, _) = analytics(b);
+    let cash = flows(b.coupon, &sched, today()).into_iter().zip(&sched).map(|((t, cf), d)| {
+        json!({"date": d.to_string(), "cf": rd(cf, 4), "t": rd(t, 2), "pv": rd(cf / (1.0 + b.yld / 200.0).powf(2.0 * t), 4)})
+    });
+    out["cashflows"] = cash.collect();
+    let at = |bp: i32| rd(price((b.yld + bp as f64 / 100.0) / 100.0, b.coupon, &sched, today()).clean, 3);
+    out["sensitivity"] = (-200..=200).step_by(25).map(|bp| json!([bp, at(bp)])).collect();
+    Some(out)
 }

@@ -11,7 +11,6 @@ mod filings;
 mod hub;
 mod live;
 mod market;
-mod options;
 mod prefs;
 mod server;
 #[cfg(test)]

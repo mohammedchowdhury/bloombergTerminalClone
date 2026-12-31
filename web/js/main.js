@@ -11,11 +11,8 @@ import { initHoverCard } from './hovercard.js';
 /* ---------------- function key strip ---------------- */
 const FKEYS = [
   ['F1', 'HELP', () => execute('HELP')],
-  ['F2', 'GOVT', () => { setSector('GOVT'); execute('BOND GOVT'); }],
-  ['F3', 'CORP', () => { setSector('CORP'); execute('BOND CORP'); }],
-  ['F4', 'MTGE', () => { setSector('MTGE'); execute('MTGE'); }],
+  ['F2', 'GOVT', () => { setSector('GOVT'); execute('BOND'); }],
   ['F5', 'M-MKT', () => { setSector('M-MKT'); execute('MMKT'); }],
-  ['F6', 'MUNI', () => { setSector('MUNI'); execute('BOND MUNI'); }],
   ['F7', 'PFD', () => { setSector('PFD'); execute('SECT PREFERRED STOCK'); }],
   ['F8', 'EQUITY', () => { setSector('EQUITY'); execute('EQS'); }],
   ['F9', 'CMDTY', () => { setSector('CMDTY'); execute('SECT COMMODITY'); }],
@@ -87,7 +84,7 @@ async function buildTape() {
       const d = await getMovers();
       const syms = (d.symbols || []).filter(x => {
         const i = x.split(' ').slice(1).join(' ');
-        return i !== 'Govt' && i !== 'Corp' && i !== 'Muni';
+        return i !== 'Govt';
       });
       const qs = (await getQuotes(syms)).slice().sort((a, b) => (b.cap || 0) - (a.cap || 0));
       const html = qs.map(tapeItemHTML).join('');
@@ -155,7 +152,6 @@ function wireStatus() {
       const st = await getStatus();
       feed.textContent = `LIVE PRICES ${st.live} OF ${st.instruments}`;
       paintScan(st.scan);
-      $('#st-user').textContent = `USER OPERATOR · DESK 1`;
       return st;
     } catch { feed.textContent = 'FEED UNREACHABLE'; return null; }
   };
@@ -251,50 +247,30 @@ function buildTheme() {
 }
 
 /* ---------------- boot screen ---------------- */
-const BOOT_LINES = [
-  ['BLOOMBERG PROFESSIONAL® SERVICE  —  TERMINAL CLONE', ''],
-  ['EDUCATIONAL USE ONLY — NOT AFFILIATED WITH BLOOMBERG L.P.', 'dim'],
-  ['', ''],
-  ['TERMINAL ID: 4C1-9E27        NODE: LOCALHOST', ''],
-  ['USER: OPERATOR              DESK: DESK 1', ''],
-  ['', ''],
-  ['CONNECTING TO MARKET DATA FEED .......... OK', 'ok'],
-  ['AUTHENTICATING USER ..................... OK', 'ok'],
-  ['LOADING SECURITY MASTER (… INSTRUMENTS) OK', 'ok'],
-  ['LOADING NEWS WIRE ....................... OK', 'ok'],
-  ['REAL-TIME STREAM ........................ OK', 'ok'],
-  ['', ''],
-  ['READY.', ''],
-];
 let bootDone = false;
 
+/** Every line reports something that was actually checked. */
 async function boot() {
   const log = $('#boot-log');
-  // keep the instrument count honest: patch it once both the answer and the
-  // boot line exist (the animation types lines over ~1.5s)
-  fetch('/api/status').then(r => r.json()).then(st => {
-    if (!st || !st.instruments) return;
-    const patch = () => {
-      const line = log.children[8];
-      if (line) line.textContent = `LOADING SECURITY MASTER (${st.instruments} INSTRUMENTS) OK`;
-      else setTimeout(patch, 60);
-    };
-    patch();
-  }).catch(() => { });
-  const t0 = Date.now();
-  for (const [txt, cls] of BOOT_LINES) {
+  const say = (txt, cls) => {
     const line = document.createElement('span');
     if (cls) line.className = cls;
     line.textContent = txt;
-    log.appendChild(line);
-    log.appendChild(document.createTextNode('\n'));
-    if (document.hidden || bootDone || Date.now() - t0 > 1800) continue;  // never dawdle
-    await new Promise(r => setTimeout(r, 45));
-  }
-  if (!bootDone) {
-    const go = $('#boot-go');
-    if (go) go.hidden = false;
-  }
+    log.append(line, '\n');
+  };
+  say('TERMINAL CLONE');
+  say('NOT AFFILIATED WITH BLOOMBERG L.P. — NOT INVESTMENT ADVICE', 'dim');
+  say('');
+  try {
+    const st = await getStatus();
+    say(`SERVER ${st.version} ANSWERED`, 'ok');
+    say(`${st.live} OF ${st.instruments} INSTRUMENTS HAVE A LIVE PRICE`, st.live ? 'ok' : 'dim');
+    say(`MARKET SESSION: ${st.session.session}`);
+  } catch { say('SERVER NOT ANSWERING — RETRYING IN THE BACKGROUND', 'dim'); }
+  say('');
+  say('READY.');
+  const go = $('#boot-go');
+  if (!bootDone && go) go.hidden = false;
 }
 
 function dismissBoot() {

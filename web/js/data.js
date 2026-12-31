@@ -57,8 +57,8 @@ export async function getCurve() {
   return api('/api/curve');
 }
 
-export async function getBonds(sector) {
-  return api('/api/bonds' + (sector ? '?sector=' + encodeURIComponent(sector) : ''));
+export async function getBonds() {
+  return api('/api/bonds');
 }
 
 export async function getBondAnalysis(symbol) {
@@ -77,12 +77,8 @@ export async function getNewsSearch(q) {
   return api('/api/news_search?q=' + encodeURIComponent(q));
 }
 
-export async function getMtge() {
-  return api('/api/mtge');
-}
-
-export async function getWirp() {
-  return api('/api/wirp');
+export async function getFomc() {
+  return api('/api/fomc');
 }
 
 export async function getWhales() {
@@ -165,10 +161,6 @@ export async function getFund(symbol) {
 
 export async function getStats() {
   return api('/api/stats');
-}
-
-export async function getOptions(symbol) {
-  return api('/api/options?symbol=' + encodeURIComponent(symbol));
 }
 
 export async function getAlerts() {

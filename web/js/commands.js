@@ -9,8 +9,8 @@ const state = { sector: 'EQUITY', lastFn: 'DES', lastSecurity: null, lastSecurit
 // per-function defaults: the security used when nothing context-appropriate has been viewed
 const DEFAULT_SEC = {
   DES: ['AAPL US Equity'], GP: ['AAPL US Equity'], GIP: ['SPX Index'],
-  QR: ['EURUSD Curncy'], N: ['NVDA US Equity'], OMON: ['AAPL US Equity', 'eq'],
-  RV: ['MSFT US Equity'], YAS: ['T 4.0 08/34 Govt', 'bond'], EE: ['AAPL US Equity', 'eq'],
+  QR: ['EURUSD Curncy'], N: ['NVDA US Equity'],
+  RV: ['MSFT US Equity'], YAS: ['T 10Y Govt', 'bond'], EE: ['AAPL US Equity', 'eq'],
   FA: ['MSFT US Equity', 'eq'],
 };
 const HKEY = 'blm_hist';
@@ -27,7 +27,7 @@ function pushHist(cmd) {
   try { localStorage.setItem(HKEY, JSON.stringify(hist)); } catch { /* noop */ }
 }
 
-const FN_NEEDS_SEC = new Set(['DES', 'GP', 'GIP', 'QR', 'OMON', 'RV', 'YAS', 'EE', 'FA']);
+const FN_NEEDS_SEC = new Set(['DES', 'GP', 'GIP', 'QR', 'RV', 'YAS', 'EE', 'FA']);
 
 export function parse(cmd) {
   const s = (cmd || '').trim().toUpperCase().replace(/\s+/g, ' ');
@@ -56,7 +56,7 @@ export async function execute(cmd) {
 
   if (!p.security && secArgFn(p.fn)) {
     // bare function <GO>: use the last security viewed — but only when its
-    // asset class fits the function (YAS needs a bond, OMON needs an equity)
+    // asset class fits the function (YAS needs a bond, EE needs an equity)
     const need = DEFAULT_SEC[p.fn] && DEFAULT_SEC[p.fn][1];
     const memOk = state.lastSecurity && (need == null || state.lastSecurityKind === need);
     p.security = memOk ? state.lastSecurity : (DEFAULT_SEC[p.fn] ? DEFAULT_SEC[p.fn][0] : 'AAPL US Equity');
@@ -72,7 +72,7 @@ export async function execute(cmd) {
       // but a function with a hard asset-class need (YAS → bond) wins first
       const need = DEFAULT_SEC[p.fn] && DEFAULT_SEC[p.fn][1];
       const wantKind = need || { EQUITY: 'eq', INDEX: 'idx', CURNCY: 'fx', CMDTY: 'cmd',
-                       GOVT: 'bond', CORP: 'bond', MUNI: 'bond' }[state.sector];
+                       GOVT: 'bond' }[state.sector];
       const best = (wantKind && m.find(x => x.kind === wantKind)) || m[0];
       p.security = best.symbol;
       state.lastSecurity = p.security;       // context memory for bare <GO> next time

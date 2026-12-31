@@ -3,7 +3,7 @@
 
 use crate::market::{self, market};
 use crate::util::*;
-use crate::{alpha, bonds, desk, feeds, filings, hub, live, options, prefs};
+use crate::{alpha, bonds, desk, feeds, filings, hub, live, prefs};
 use include_dir::{include_dir, Dir};
 use indexmap::IndexMap;
 use std::collections::HashMap;
@@ -496,8 +496,7 @@ fn route(req: &Request) -> Result<Value, ApiError> {
             let keys = ["symbol", "name", "kind", "sector", "ccy", "px", "pct", "high", "low", "cap", "pe", "volume", "dy"];
             json!({"rows": all_quotes(req.opt("kind")).iter().map(|q| pick(q, &keys)).collect::<Vec<_>>()})
         }
-        "/api/mtge" => desk::mbs_ladder(),
-        "/api/wirp" => desk::wirp(),
+        "/api/fomc" => desk::fomc(),
         "/api/whales" if req.q("view") == "overlap" => filings::overlap(),
         "/api/whales" => match req.opt("fund") {
             Some(f) => filings::whale(f).ok_or_else(|| (404, format!("unknown whale fund: {f}")))?,
@@ -528,19 +527,8 @@ fn route(req: &Request) -> Result<Value, ApiError> {
                 return Err((502, "fundamentals fetch failed".into()));
             }
         },
-        "/api/bonds" => {
-            let s = req.q("sector");
-            let want = match s.to_uppercase().as_str() {
-                "GOVT" => "Government",
-                "CORP" => "Corporate",
-                "MUNI" => "Municipal",
-                _ => s,
-            };
-            let mut q = all_quotes(Some("bond"));
-            q.retain(|q| want.is_empty() || want == "ALL" || gs(q, "sector") == want);
-            json!({"bonds": q})
-        }
-        "/api/bonds/analysis" => bonds::analysis(sym).ok_or_else(|| (404, "unknown bond, or its curve has no live quote".to_string()))?,
+        "/api/bonds" => json!({"bonds": all_quotes(Some("bond"))}),
+        "/api/bonds/analysis" => bonds::analysis(sym).ok_or_else(|| (404, "unknown bond, or no live quote for it".to_string()))?,
         "/api/curve" => {
             let curve = live::treasury_curve();
             let base = curve.get("10Y").map_or(&[][..], |b| b.as_slice());
@@ -564,23 +552,6 @@ fn route(req: &Request) -> Result<Value, ApiError> {
                    "alerts_fired": hub::FIRED.load(Ordering::Relaxed), "instruments": n, "live": real,
                    "live_poll": {"hit": hit, "ts": ts, "mapped": m.cnbc.len()},
                    "caches": {"ranges": m.ranges(), "hist": live::hist_cached()}})
-        }
-        "/api/options" => {
-            let found = {
-                let mut m = market();
-                let vol = m.uni.get(sym).filter(|i| i.kind == "eq").map(|i| i.vol);
-                vol.and_then(|v| Some((v, m.px(sym)?)))
-            };
-            let Some((vol, px)) = found else { return missing("no option chain for symbol (equities only)") };
-            // anchor the surface to realized volatility when real bars exist
-            let h = market::history(sym, "3M");
-            let c: Vec<f64> = rows(&h, "bars").iter().filter_map(|b| b[4].as_f64()).collect();
-            let rets: Vec<f64> = c.windows(2).map(|w| w[1] / w[0] - 1.0).collect();
-            let realized = (c.len() >= 30).then(|| {
-                let m = rets.iter().sum::<f64>() / rets.len() as f64;
-                (rets.iter().map(|x| (x - m).powi(2)).sum::<f64>() / rets.len() as f64 * 252.0).sqrt()
-            });
-            options::chain(sym, vol, px, realized)
         }
         "/api/alerts" => json!({"alerts": hub::alerts()}),
         "/api/alerts/add" => hub::add_alert(sym, req.q("op"), req.q("px").trim().parse().ok()).map_err(|e| (400, e))?,

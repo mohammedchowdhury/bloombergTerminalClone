@@ -63,10 +63,8 @@ pub struct Instrument {
     pub sector: String,
     pub exch: String,
     pub ccy: String,
-    pub vol: f64,
     pub dec: usize,
     pub yf: Option<String>,
-    pub shares: f64,
     pub blurb: String,
     pub region: String,
     pub unit: String,
@@ -92,10 +90,8 @@ pub struct Spec {
     pub sector: String,
     pub exch: String,
     pub ccy: String,
-    pub vol: f64,
     pub dec: usize,
     pub yf: Option<String>,
-    pub shares: f64,
     pub blurb: String,
     pub region: String,
     pub unit: String,
@@ -111,10 +107,8 @@ impl Instrument {
             sector: s.sector,
             exch: s.exch,
             ccy: s.ccy,
-            vol: s.vol,
             dec: s.dec,
             yf: s.yf,
-            shares: s.shares,
             blurb: s.blurb,
             region: s.region,
             unit: s.unit,
@@ -175,7 +169,7 @@ pub fn session_info() -> Value {
 
 pub struct Market {
     pub uni: IndexMap<String, Instrument>,
-    pub bonds: IndexMap<String, bonds::Meta>,
+    pub bonds: IndexMap<String, bonds::Terms>,
     pub cnbc: IndexMap<String, String>,
     by_code: HashMap<String, String>,
     discovered: IndexMap<String, String>,
@@ -187,7 +181,6 @@ impl Market {
         let d: Value = serde_json::from_str(include_str!("../data/universe.json")).expect("embedded universe");
         let spec = |r: &Value| {
             let s = |i: usize| r[i].as_str().unwrap_or("").to_string();
-            let f = |i: usize| r[i].as_f64().unwrap_or(0.0);
             Spec {
                 symbol: s(0),
                 name: s(1),
@@ -195,13 +188,11 @@ impl Market {
                 sector: s(3),
                 exch: s(4),
                 ccy: s(5),
-                vol: f(6),
-                dec: f(7) as usize,
-                yf: r[8].as_str().map(String::from),
-                shares: f(9),
-                blurb: s(10),
-                region: s(11),
-                unit: s(12),
+                dec: r[6].as_u64().unwrap_or(2) as usize,
+                yf: r[7].as_str().map(String::from),
+                blurb: s(8),
+                region: s(9),
+                unit: s(10),
             }
         };
         let strings = |k: &str| {
@@ -220,7 +211,7 @@ impl Market {
             m.add(spec(r));
         }
         for r in rows(&d, "bonds") {
-            m.bonds.insert(spec(r).symbol, bonds::Meta::from_row(r));
+            m.bonds.insert(spec(r).symbol, bonds::Terms { years: r[11].as_u64().unwrap_or(0) as u32, ..Default::default() });
             m.add(spec(r));
         }
         m
@@ -249,8 +240,7 @@ impl Market {
     pub fn quote_with(&mut self, sym: &str, desc: bool) -> Option<Value> {
         let ins = self.uni.get(sym)?;
         if ins.kind == "bond" {
-            // an unpriced curve leg means no price, not an invented one
-            return self.bond_quote(sym, desc);
+            return self.bond_quote(sym);
         }
         if !ins.is_real() {
             return None;
@@ -272,7 +262,7 @@ impl Market {
             "pct": if ins.prev_close != 0.0 { rd(chg / ins.prev_close * 100.0, 3) } else { 0.0 },
             "open": ins.open, "high": ins.high, "low": ins.low, "prev_close": ins.prev_close,
             "volume": ins.volume, "yhigh": yh, "ylow": yl, "ext": ins.ext,
-            "cap": ri(ins.cap.filter(|c| *c != 0.0).unwrap_or(ins.px * ins.shares)), "shares": ins.shares,
+            "cap": ins.cap.filter(|c| *c != 0.0).map(ri),
             "pe": ins.pe.filter(|p| *p != 0.0), "dy": dy, "source": ins.source, "ts": ins.ts as i64,
         });
         if desc {
@@ -318,7 +308,6 @@ impl Market {
         let usd = |i: Option<&Instrument>| i.map_or(Some(1.0), |i| i.usd(i.px));
         usd(la)?; // an unpriced leg means no cross
         usd(lb)?;
-        let vol = [la, lb].iter().flatten().map(|i| i.vol).fold(0.0, f64::max) * 0.9;
         let dec = if b == "JPY" { 2 } else { 4 };
         self.add(Spec {
             symbol: sym.clone(),
@@ -327,7 +316,6 @@ impl Market {
             sector: "Currency".into(),
             exch: "FX".into(),
             ccy: b.into(),
-            vol,
             dec,
             yf: Some(format!("{a}{b}=X")),
             ..Default::default()
@@ -394,7 +382,6 @@ impl Market {
             sector: "Equity".into(),
             exch: "CNBC".into(),
             ccy: "USD".into(),
-            vol: 0.45,
             dec: 2,
             yf: Some(t.into()),
             blurb: "Discovered symbol via live feed.".into(),
@@ -418,7 +405,7 @@ impl Market {
     }
 
     fn has_feed(&self, sym: &str) -> bool {
-        self.uni.get(sym).is_some_and(|i| i.kind == "bond" || i.is_real() || self.cnbc.contains_key(sym))
+        self.uni.get(sym).is_some_and(|i| i.is_real() || self.cnbc.contains_key(sym))
     }
 
     /// Universe matches for a query, best first.

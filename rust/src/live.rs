@@ -3,6 +3,7 @@
 //! curve, NY Fed fixings, RSS headlines and the SEC company list. Each source
 //! fails on its own and backs off.
 
+use crate::bonds::BondQuote;
 use crate::market::{market, Bar, Market, T};
 use crate::util::*;
 use chrono::{DateTime, Datelike, NaiveDate, Timelike};
@@ -24,6 +25,7 @@ pub struct Quote {
     pub cap: Option<f64>,
     pub div: Option<f64>,
     pub ext: Option<(f64, String)>,
+    pub bond: Option<BondQuote>,
     /// Session the last price belongs to, as an ISO date.
     pub day: String,
     pub name: String,
@@ -43,6 +45,15 @@ fn cap_num(s: &str) -> Option<f64> {
         _ => return num_str(s),
     };
     s[..s.len() - 1].trim().parse::<f64>().ok().map(|v| v * mult)
+}
+
+fn bond_terms(q: &Value) -> Option<BondQuote> {
+    Some(BondQuote {
+        coupon: num(&q["coupon"]).filter(|c| *c > 0.0)?,
+        maturity: iso(gs(q, "maturity_date"))?,
+        px: num(&q["bond_last_price"]).filter(|p| *p > 0.0)?,
+        prev: num(&q["bond_prev_day_closing_price"]).filter(|p| *p > 0.0),
+    })
 }
 
 pub fn parse_cnbc(data: &Value, asked: &[String], out: &mut HashMap<String, Quote>) {
@@ -65,6 +76,7 @@ pub fn parse_cnbc(data: &Value, asked: &[String], out: &mut HashMap<String, Quot
                 cap: cap_num(gs(q, "mktcapView")),
                 div: num(&q["dividend"]),
                 ext: ext_last.map(|l| (l, gs(ext, "change").into())),
+                bond: bond_terms(q),
                 day: head(gs(q, "last_time"), 10),
                 name: gs(q, "name").into(),
                 exchange: gs(q, "exchange").into(),
@@ -106,6 +118,9 @@ pub fn fetch_cnbc(syms: &[String]) -> HashMap<String, Quote> {
 impl Market {
     /// Push one real quote into an instrument.
     pub fn apply_quote(&mut self, sym: &str, q: &Quote) {
+        if self.bonds.contains_key(sym) {
+            return self.apply_bond(sym, q);
+        }
         let Some(ins) = self.uni.get_mut(sym) else { return };
         let r = |x: f64| rd(x, ins.dec);
         let some = |x: Option<f64>| x.filter(|v| *v != 0.0);

@@ -921,7 +921,7 @@ pub fn fundamentals(sym: &str) -> Res<Option<Value>> {
         let mut m = market();
         let Some(me) = m.uni.get(sym).filter(|i| i.kind == "eq" && i.sector != "ETF").cloned() else { return Ok(None) };
         let mut p: Vec<_> = m.uni.values().filter(|i| i.kind == "eq" && i.sector == me.sector && i.symbol != sym).collect();
-        p.sort_by(|a, b| b.shares.total_cmp(&a.shares));
+        p.sort_by(|a, b| b.cap.unwrap_or(0.0).total_cmp(&a.cap.unwrap_or(0.0)));
         let mut list = vec![(sym.to_string(), me.name)];
         list.extend(p.iter().take(5).map(|i| (i.symbol.clone(), i.name.clone())));
         list.into_iter()

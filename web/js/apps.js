@@ -5,8 +5,8 @@ import {
 } from './util.js';
 import {
   getQuotes, getHistory, getNews, getMost, resolve, store,
-  getScreen, getOptions, getAlerts, addAlert, removeAlert, clearAlerts, getPref, setPref,
-  getCurve, getStats, getStatus, getBonds, getBondAnalysis, getTrades, getBook, getMtge, getWirp, getFund, getNewsSearch,
+  getScreen, getAlerts, addAlert, removeAlert, clearAlerts, getPref, setPref,
+  getCurve, getStats, getStatus, getBonds, getBondAnalysis, getTrades, getBook, getFomc, getFund, getNewsSearch,
   getWhales, getWhale, getWhaleOverlap, getCongress, getCongressTop, getInsiders, getCalendar, getMacro, getScreenerAll, getMovers,
   getAlpha, startAlpha, getQull, runQullBacktest, runBacktest, getJobs,
 } from './data.js';
@@ -32,7 +32,7 @@ function needSec(app, args, example) {
 const WEI_GROUPS = {
   AMERICAS: ['INDU Index', 'SPX Index', 'CCMP Index', 'RTY Index', 'VIX Index', 'TSX Index', 'IBOV Index', 'MEXBOL Index'],
   EMEA: ['UKX Index', 'DAX Index', 'CAC Index', 'SX5E Index', 'SMI Index', 'IBEX Index'],
-  'ASIA PACIFIC': ['NKY Index', 'HSI Index', 'SHCOMP Index', 'KOSPI Index', 'TWSE Index', 'SENSEX Index', 'AS51 Index'],
+  'ASIA PACIFIC': ['NKY Index', 'HSI Index', 'SHCOMP Index', 'KOSPI Index', 'TWSE Index', 'AS51 Index'],
   'RATES · COMMODITIES · FX': ['USGG2YR Index', 'USGG10YR Index', 'GC1 Comdty', 'CL1 Comdty', 'EURUSD Curncy', 'USDJPY Curncy', 'XBTUSD Curncy'],
 };
 
@@ -41,7 +41,7 @@ def('WEI', {
   async render(body) {
     const all = Object.values(WEI_GROUPS).flat();
     await getQuotes(all);
-    body.innerHTML = `<div class="sec-h">WORLD EQUITY INDICES <span class="dim" style="float:right;font-weight:400">REAL-TIME · CLICK ROW FOR DES · <span class="cy" data-c="csv">CSV</span></span></div>`;
+    body.innerHTML = `<div class="sec-h">WORLD EQUITY INDICES <span class="dim" style="float:right;font-weight:400">CLICK ROW FOR DES · <span class="cy" data-c="csv">CSV</span></span></div>`;
     const rowsBy = {};
     for (const [g, syms] of Object.entries(WEI_GROUPS)) {
       body.appendChild(el(`<div class="grp">${g}</div>`));
@@ -116,7 +116,6 @@ def('DES', {
             <tr><td class="k">EXCHANGE</td><td class="v">${esc(q.exch)}</td></tr>
             <tr><td class="k">CURRENCY</td><td class="v">${esc(q.ccy)}</td></tr>
             <tr><td class="k">MARKET CAP</td><td class="v" data-c="cap">${q.cap ? fmtMoney(q.cap) : '—'}</td></tr>
-            <tr><td class="k">SHARES OUT</td><td class="v">${q.shares ? fmtVol(q.shares) : '—'}</td></tr>
             <tr><td class="k">P/E (TTM)</td><td class="v">${q.pe == null ? '—' : esc(String(q.pe))}</td></tr>
             <tr><td class="k">EST. DIV YLD</td><td class="v">${q.dy != null ? Number(q.dy).toFixed(2) + '%' : '—'}</td></tr>
           </table>
@@ -2326,30 +2325,24 @@ def('COR', {
 });
 
 /* ================================================================== ECO */
-const odds = p => (p == null ? '—' : (p * 100).toFixed(0) + '%');
-const fix2 = v => (v == null ? '—' : Number(v).toFixed(2));
 
 def('ECO', {
   title: () => 'Economic Calendar & Prints — real data',
   async render(body, args, panel) {
     body.innerHTML = '<div class="loading">LOADING ECO ...</div>';
-    const [macro, wirp] = await Promise.all([getMacro().catch(() => null), getWirp().catch(() => null)]);
-    const fomc = (wirp && wirp.meetings || []).filter(m => m.bank === 'FED');
+    const [macro, sched] = await Promise.all([getMacro().catch(() => null), getFomc().catch(() => null)]);
+    const fomc = sched && sched.meetings || [];
     body.innerHTML = `
       <div class="sec-h">ECONOMIC CALENDAR — REAL DATA ONLY
         <span class="src-tag live" style="float:right">FRED · OFFICIAL FOMC SCHEDULE</span></div>
       <div class="desc-p dim" style="margin:0 0 8px">This panel shows only what is real: the
       latest official prints of each macro series (St. Louis Fed) and the Fed's published
-      meeting dates. No simulated releases, no estimated release times — a keyless honest
-      calendar stops here.</div>
-      <div class="sec-h">UPCOMING FOMC MEETINGS <span class="dim" style="font-weight:400">(official schedule · policy odds on WIRP)</span></div>
-      <table class="t"><thead><tr><th>MEETING</th><th class="num">DAYS OUT</th><th class="num">CUT 25</th><th class="num">HOLD</th><th class="num">HIKE 25</th></tr></thead><tbody>
+      meeting dates.</div>
+      <div class="sec-h">UPCOMING FOMC MEETINGS <span class="dim" style="font-weight:400">(official schedule)</span></div>
+      <table class="t"><thead><tr><th>MEETING</th><th class="num">DAYS OUT</th></tr></thead><tbody>
         ${fomc.map(m => `<tr>
-          <td class="tm">${esc(m.date)}</td><td class="num dim">${m.days}</td>
-          <td class="num up">${odds(m.p_cut25)}</td>
-          <td class="num">${odds(m.p_hold)}</td>
-          <td class="num dn">${odds(m.p_hike)}</td></tr>`).join('')
-          || '<tr><td colspan="5" class="dim">FOMC SCHEDULE UNAVAILABLE</td></tr>'}
+          <td class="tm">${esc(m.date)}</td><td class="num dim">${m.days}</td></tr>`).join('')
+          || '<tr><td colspan="2" class="dim">FOMC SCHEDULE UNAVAILABLE</td></tr>'}
       </tbody></table>
       <div class="sec-h" style="margin-top:10px">LATEST OFFICIAL PRINTS <span class="dim" style="font-weight:400">(observation dates are actual releases)</span></div>
       <table class="t"><thead><tr><th>SERIES</th><th class="num">PRINT</th><th class="num">YoY</th><th class="num">OBS DATE</th></tr></thead><tbody>
@@ -2362,114 +2355,6 @@ def('ECO', {
       </tbody></table>
       <div class="desc-p">Full histories and trend charts: <span class="cy" data-cmd="MACRO">MACRO</span>.</div>`;
     return {};
-  },
-});
-
-/* ================================================================== OMON */
-def('OMON', {
-  title: a => a.security ? `Option Monitor — ${a.security}` : 'Option Monitor',
-  async render(body, args, panel) {
-    const err = needSec('OMON', args, 'OMON AAPL US Equity');
-    if (err) { panel.error(err.msg, err.hint); return {}; }
-    const sec = args.security;
-    let data;
-    try {
-      data = await getOptions(sec);
-    } catch (e) {
-      panel.error(`OMON: NO CHAIN FOR ${sec}`, 'Try a liquid US equity, e.g. OMON AAPL US Equity');
-      return {};
-    }
-    let expIdx = 2;
-    body.innerHTML = `
-      <div class="des-top">
-        <div>
-          <div class="des-name">${esc(data.symbol.split(' ')[0])}</div>
-          <div class="des-meta">SPOT <span class="amber" data-c="spot">${fmtPx(data.spot, 2)}</span> · BASE VOL ${esc(String(data.base_vol))}% <span class="dim">(${esc(data.vol_basis || 'MODEL')})</span> · R ${Number(data.rate * 100 || 0).toFixed(1)}%</div>
-        </div>
-      </div>
-      <div class="chips" data-c="exps">
-        ${data.expiries.map((x, i) => `<span class="chip ${i === expIdx ? 'on' : ''}" data-i="${i}">${x.days}D</span>`).join('')}
-      </div>
-      <div class="cols">
-        <div><canvas data-c="smile" style="width:100%;height:110px"></canvas><div class="dim" style="font-size:9.5px;text-align:center">IV SMILE — SELECTED EXPIRY</div></div>
-        <div><canvas data-c="delta" style="width:100%;height:110px"></canvas><div class="dim" style="font-size:9.5px;text-align:center">CALL / PUT DELTA</div></div>
-      </div>
-      <table class="t"><thead><tr>
-        <th class="num">P DELTA</th><th class="num">PUT PX</th><th class="num">P IV</th>
-        <th class="num">STRIKE</th>
-        <th class="num">C IV</th><th class="num">CALL PX</th><th class="num">C DELTA</th>
-      </tr></thead><tbody></tbody></table>`;
-    const tbody = body.querySelector('tbody');
-    const smileCv = body.querySelector('[data-c="smile"]');
-    const deltaCv = body.querySelector('[data-c="delta"]');
-    function paintExpiry() {
-      // a refetched chain can carry fewer expiries than the selected index
-      expIdx = Math.min(expIdx, (data.expiries || []).length - 1);
-      if (expIdx < 0) return;
-      const rows = data.expiries[expIdx].rows || [];
-      if (!rows.length) { tbody.innerHTML = '<tr><td colspan="7" class="dim">NO STRIKES</td></tr>'; return; }
-      const stepPx = rows.length >= 2 ? (rows[1].strike - rows[0].strike) / 2 : Infinity;
-      tbody.innerHTML = rows.map(r => {
-        const put = r.put || {}, call = r.call || {};
-        const atm = Math.abs(r.strike - data.spot) < stepPx;
-        return `<tr${atm ? ' style="outline:1px solid var(--amber-dim)"' : ''}>
-          <td class="num dn">${put.delta == null ? '—' : Number(put.delta).toFixed(2)}</td>
-          <td class="num">${fmtPx(put.px, 2)}</td>
-          <td class="num dim">${put.iv == null ? '—' : Number(put.iv).toFixed(1)}</td>
-          <td class="num tk">${fmtPx(r.strike, r.strike < 100 ? 1 : 0)}</td>
-          <td class="num dim">${call.iv == null ? '—' : Number(call.iv).toFixed(1)}</td>
-          <td class="num">${fmtPx(call.px, 2)}</td>
-          <td class="num up">${call.delta == null ? '—' : Number(call.delta).toFixed(2)}</td></tr>`;
-      }).join('');
-      // smile
-      const ivs = rows.map(r => (r.call || {}).iv).filter(v => Number.isFinite(v));
-      const K = rows.map(r => r.strike);
-      spark(smileCv, ivs, cssVar('--amber'), true);
-      spark(deltaCv, rows.map(r => (r.call || {}).delta).filter(v => Number.isFinite(v)), '#12d06a', false);
-      const g2 = deltaCv.getContext('2d');
-      g2.strokeStyle = '#ff453a'; g2.lineWidth = 1.2; g2.beginPath();
-      const W = deltaCv.clientWidth, H = deltaCv.clientHeight;
-      const ds = rows.map(r => (r.put || {}).delta).filter(v => Number.isFinite(v));
-      if (ds.length > 1) {
-        const lo = Math.min(...ds), hi = Math.max(...rows.map(r => (r.call || {}).delta).filter(v => Number.isFinite(v)));
-        ds.forEach((v, i) => {
-          const x = 2 + (i / (ds.length - 1)) * (W - 6), y = 3 + (hi - v) / (hi - lo || 1) * (H - 8);
-          i ? g2.lineTo(x, y) : g2.moveTo(x, y);
-        });
-        g2.stroke();
-      }
-    }
-    paintExpiry();
-    body.querySelector('[data-c="exps"]').addEventListener('click', e => {
-      const i = +e.target.dataset.i;
-      if (!Number.isFinite(i)) return;
-      expIdx = i;
-      body.querySelectorAll('[data-c="exps"] .chip').forEach(c => c.classList.toggle('on', +c.dataset.i === i));
-      paintExpiry();
-    });
-    // live repricing: when spot moves vs the priced chain, refetch (throttled)
-    let spot0 = data.spot, lastRef = 0, dirty = false;
-    return {
-      watch: [sec],
-      onTick(qs) {
-        const qq = qs.find(x => x.symbol === sec);
-        if (!qq) return;
-        spot0 = qq.px;
-        const sp = body.querySelector('[data-c="spot"]');
-        if (sp) sp.textContent = fmtPx(qq.px, 2);
-        dirty = true;
-        const now = Date.now();
-        if (now - lastRef > 5000) {
-          lastRef = now;
-          dirty = false;
-          getOptions(sec).then(fresh => {
-            data = fresh;
-            paintExpiry();
-          }).catch(() => { });
-        }
-      },
-      dispose() { if (dirty) { /* pending refetch dies with panel */ } },
-    };
   },
 });
 
@@ -2900,25 +2785,18 @@ def('STATS', {
 
 /* ================================================================== BOND */
 def('BOND', {
-  title: a => `Bond Market — ${(a.sector || 'ALL').toUpperCase()}`,
+  title: () => 'US Treasuries',
   async render(body, args, panel) {
-    const A = (args && Array.isArray(args.args)) ? args.args : [];
-    let sector = ['GOVT', 'CORP', 'MUNI'].includes(A[0]) ? A[0] : (A[0] === 'ALL' ? 'ALL' : '');
-    if (!sector && A[0]) sector = A[0];          // pass through anything
-    const labels = { GOVT: 'US TREASURIES', CORP: 'INVESTMENT-GRADE CORPORATES', MUNI: 'MUNICIPALS', ALL: 'ALL BONDS' };
     body.innerHTML = `
-      <div class="sec-h">BOND MARKET — ${labels[sector.toUpperCase()] || esc(sector.toUpperCase())} <span class="dim" style="float:right;font-weight:400">PRICED OFF LIVE CURVE · CLICK ROW FOR YAS · <span class="cy" data-c="csv">CSV</span></span></div>
-      <div class="chips">
-        ${['GOVT', 'CORP', 'MUNI', 'ALL'].map(s => `<span class="chip ${s === sector.toUpperCase() ? 'on' : ''}" data-s="${s}">${s}</span>`).join('')}
-      </div>
+      <div class="sec-h">US TREASURIES <span class="dim" style="float:right;font-weight:400">LIVE BENCHMARK PRICES · CLICK ROW FOR YAS · <span class="cy" data-c="csv">CSV</span></span></div>
       <table class="t"><thead><tr>
         <th>TICKER</th><th class="num">COUPON</th><th>MATURITY</th>
         <th class="num">PRICE</th><th class="num">YLD %</th><th class="num">YLD CHG</th>
-        <th class="num">MOD DUR</th><th class="num">DV01</th><th class="num">SPRD</th>
+        <th class="num">MOD DUR</th><th class="num">DV01</th>
       </tr></thead><tbody></tbody></table>`;
     const tbody = body.querySelector('tbody');
     const rows = {};
-    const { bonds } = await getBonds(sector);
+    const { bonds } = await getBonds();
     for (const b of bonds) {
       const tr = el(`<tr data-sym="${esc(b.symbol)}">
         <td class="tk">${esc(b.symbol.split(' ')[0])} <span class="dim">${esc(b.symbol.split(' ').slice(1).join(' '))}</span></td>
@@ -2928,8 +2806,7 @@ def('BOND', {
         <td class="num" data-c="yld" style="font-weight:700"></td>
         <td class="num" data-c="ybp"></td>
         <td class="num dim" data-c="dur"></td>
-        <td class="num dim" data-c="dv01"></td>
-        <td class="num dim">${b.spread_bp ? (b.spread_bp > 0 ? '+' : '') + b.spread_bp : '—'}</td></tr>`);
+        <td class="num dim" data-c="dv01"></td></tr>`);
       tbody.appendChild(tr);
       rows[b.symbol] = tr;
       paintBond(tr, b);
@@ -2948,10 +2825,6 @@ def('BOND', {
     body.addEventListener('click', e => {
       if (e.target.dataset.c === 'csv') downloadCSV('bonds.csv', tableRows(body.querySelector('table')));
     });
-    body.querySelector('.chips').addEventListener('click', e => {
-      const s = e.target.dataset.s;
-      if (s) import('./commands.js').then(m => m.execute('BOND ' + s));
-    });
     return {
       watch: bonds.map(b => b.symbol),
       onTick(qs) {
@@ -2965,14 +2838,14 @@ def('BOND', {
 def('YAS', {
   title: a => a.security ? `Yield & Spread — ${a.security}` : 'Yield & Spread Analysis',
   async render(body, args, panel) {
-    const err = needSec('YAS', args, 'YAS T 4.0 08/34 Govt');
+    const err = needSec('YAS', args, 'YAS T 10Y Govt');
     if (err) { panel.error(err.msg, err.hint); return {}; }
     const sec = args.security;
     let a;
     try {
       a = await getBondAnalysis(sec);
     } catch {
-      panel.error(`YAS: NOT A BOND — ${sec}`, 'Try a treasury: YAS T 4.0 08/34 Govt · or BOND <GO> for the market');
+      panel.error(`YAS: NOT A BOND — ${sec}`, 'Try a treasury: YAS T 10Y Govt · or BOND <GO> for the market');
       return {};
     }
     body.innerHTML = `
@@ -2980,10 +2853,10 @@ def('YAS', {
         <div>
           <div class="des-name">${esc(a.name)}</div>
           <div class="des-sym">${esc(a.symbol)}</div>
-          <div class="des-meta">COUPON ${a.coupon.toFixed(3)}% · MATURITY ${esc(a.maturity)} · SEMI-ANNUAL · ${a.source.toUpperCase()} CURVE</div>
+          <div class="des-meta">COUPON ${a.coupon.toFixed(3)}% · MATURITY ${esc(a.maturity)} · SEMI-ANNUAL · LIVE PRICE</div>
         </div>
         <div style="text-align:right;margin-left:auto">
-          <div class="des-px" data-c="px">${fmtPx(a.clean, 3)}</div>
+          <div class="des-px" data-c="px">${fmtPx(a.px, 3)}</div>
           <div class="des-chg up" data-c="yld">YTM ${a.yld.toFixed(3)}%</div>
         </div>
       </div>
@@ -2995,7 +2868,6 @@ def('YAS', {
             <tr><td class="k">DIRTY PRICE</td><td class="v">${a.dirty.toFixed(3)}</td></tr>
             <tr><td class="k">ACCRUED INT</td><td class="v">${a.accrued.toFixed(3)}</td></tr>
             <tr><td class="k">YIELD TO MATURITY</td><td class="v" data-c="yld2"></td></tr>
-            <tr><td class="k">CURVE SPREAD</td><td class="v">${a.spread_bp > 0 ? '+' : ''}${a.spread_bp}bp vs ${esc(a.curve)}</td></tr>
             <tr><td class="k">NEXT COUPON</td><td class="v">${esc(a.next_coupon)}</td></tr>
             <tr><td class="k">REMAINING COUPONS</td><td class="v">${a.n_coupons}</td></tr>
           </table>
@@ -3025,7 +2897,7 @@ def('YAS', {
         g('clean').textContent = fmtPx(q.px, 3);
       }
     };
-    paint(store.get(sec) || {});
+    paint(a);
     // sensitivity chart: price vs yield shift, current marked
     const cv = g('sens');
     (function drawSens() {
@@ -3063,7 +2935,7 @@ def('YAS', {
       }
     })();
     return {
-      watch: [sec, a.curve],
+      watch: [sec],
       onTick(qs) { for (const q of qs) if (q.symbol === sec) paint(q); },
     };
   },
@@ -3073,7 +2945,7 @@ def('YAS', {
 def('MMKT', {
   title: () => 'Money Markets',
   async render(body, args, panel) {
-    const SYMS = ['SOFR Index', 'EFFR Index', 'USREPO Index', 'CP3M Index',
+    const SYMS = ['SOFR Index', 'EFFR Index', 'USREPO Index',
       'USIRP Index', 'USGG3M Index', 'USGG2YR Index'];
     const [qs] = await Promise.all([getQuotes(SYMS)]);
     const bySym = {};
@@ -3092,7 +2964,7 @@ def('MMKT', {
         <tr><td class="k">SOFR − EFFR SPREAD</td><td class="v ${chgCls(spread || 0)}">${spread == null ? '—' : (spread > 0 ? '+' : '') + (spread * 100).toFixed(1) + 'bp'}</td></tr>
         <tr><td class="k">3M BILL − SOFR</td><td class="v">${sofr && bySym['USGG3M Index'] ? ((bySym['USGG3M Index'].px - sofr.px) * 100).toFixed(1) + 'bp' : '—'}</td></tr>
       </table>
-      <div class="desc-p">Repo and CP trading wide of SOFR signals balance-sheet pressure.
+      <div class="desc-p">Repo trading wide of SOFR signals balance-sheet pressure.
       The bill–SOFR basis goes negative around month-end and tax dates.</div>`;
     const tbody = body.querySelector('tbody');
     const rows = {};
@@ -3114,116 +2986,6 @@ def('MMKT', {
     return {
       watch: SYMS,
       onTick(qs) { for (const q of qs) if (rows[q.symbol]) paint(rows[q.symbol], q); },
-    };
-  },
-});
-
-/* ================================================================== MTGE */
-def('MTGE', {
-  title: () => 'MBS Coupon Ladder',
-  async render(body, args, panel) {
-    body.innerHTML = '<div class="loading">LOADING MTGE ...</div>';
-    const data = await getMtge();
-    body.innerHTML = `
-      <div class="sec-h">MBS COUPON LADDER — 30Y TBA <span class="dim" style="float:right;font-weight:400">VS ${esc(data.curve)} @ <span data-c="cpx">${fix2(data.curve_px)}</span>% · <span class="cy" data-c="csv">CSV</span></span></div>
-      <table class="t"><thead><tr>
-        <th class="num">COUPON</th><th class="num">PRICE</th><th class="num">YLD</th>
-        <th class="num">MOD DUR</th><th class="num">CONVEXITY</th><th class="num">CPR %</th>
-      </tr></thead><tbody></tbody></table>
-      <div class="desc-p">${esc(data.note)}. Note convexity turning negative for
-      coupons priced near or above par — that is the prepayment option the
-      homeowner holds against the investor.</div>`;
-    const tbody = body.querySelector('tbody');
-    const rows = {};
-    for (const r of data.rows) {
-      const tr = el(`<tr>
-        <td class="num tk">${r.coupon.toFixed(1)}</td>
-        <td class="num" data-c="px">${r.px.toFixed(2)}</td>
-        <td class="num" data-c="yld">${r.yld.toFixed(2)}</td>
-        <td class="num dim" data-c="dur">${r.mod_dur.toFixed(2)}</td>
-        <td class="num ${r.convexity < 0 ? 'dn' : 'up'}" data-c="cv">${r.convexity.toFixed(1)}</td>
-        <td class="num dim" data-c="cpr">${r.cpr.toFixed(0)}</td></tr>`);
-      tbody.appendChild(tr);
-      rows[r.coupon] = tr;
-    }
-    body.addEventListener('click', e => {
-      if (e.target.dataset.c === 'csv') downloadCSV('mtge.csv', tableRows(body.querySelector('table')));
-    });
-    let last = 0;
-    async function refresh() {
-      const now = Date.now();
-      if (now - last < 5000) return;          // max once / 5s — ticks only trigger
-      last = now;
-      try {
-        const fresh = await getMtge();
-        const cpx = body.querySelector('[data-c="cpx"]');
-        if (cpx) cpx.textContent = fix2(fresh.curve_px);
-        for (const r of fresh.rows) {
-          const tr = rows[r.coupon];
-          if (!tr) continue;
-          tr.querySelector('[data-c="px"]').textContent = r.px.toFixed(2);
-          tr.querySelector('[data-c="yld"]').textContent = r.yld.toFixed(2);
-          tr.querySelector('[data-c="dur"]').textContent = r.mod_dur.toFixed(2);
-          const cv = tr.querySelector('[data-c="cv"]');
-          cv.textContent = r.convexity.toFixed(1);
-          cv.className = `num ${r.convexity < 0 ? 'dn' : 'up'}`;
-          tr.querySelector('[data-c="cpr"]').textContent = r.cpr.toFixed(0);
-        }
-      } catch { /* keep the last ladder */ }
-    }
-    return {
-      watch: ['USGG10YR Index'],
-      onTick() { refresh(); },                 // ladder re-prices as the 10Y moves
-    };
-  },
-});
-
-/* ================================================================== WIRP */
-def('WIRP', {
-  title: () => 'World Interest Rate Probabilities',
-  async render(body, args, panel) {
-    body.innerHTML = '<div class="loading">LOADING WIRP ...</div>';
-    const data = await getWirp();
-    body.innerHTML = `
-      <div class="sec-h">POLICY PATH PROBABILITIES <span class="dim" style="float:right;font-weight:400" data-c="whead">SOFR ${fix2(data.current)}% · 3M ${fix2(data.u3)}% · ${data.note.toUpperCase()}</span></div>
-      <table class="t"><thead><tr>
-        <th>BANK</th><th>MEETING</th><th class="num">DAYS</th><th class="num">IMPLIED %</th>
-        <th class="num">HOLD</th><th class="num">CUT 25</th><th class="num">HIKE 25</th><th class="num">CUM CUTS</th>
-      </tr></thead><tbody></tbody></table>
-      <div class="desc-p">Odds come from the gap between the overnight rate and where the
-      front of the curve implies it will be by each meeting — 25bp bins, no hikes priced
-      unless the curve inverts the path.</div>`;
-    const tbody = body.querySelector('tbody');
-    const paint = (data) => {
-      tbody.innerHTML = '';
-      for (const m of data.meetings) {
-        tbody.appendChild(el(`<tr>
-          <td class="tk">${esc(m.bank)}</td>
-          <td class="tm">${esc(m.date)}</td>
-          <td class="num dim">${m.days}</td>
-          <td class="num">${fix2(m.implied)}</td>
-          <td class="num">${odds(m.p_hold)}</td>
-          <td class="num up">${odds(m.p_cut25)}</td>
-          <td class="num dn">${odds(m.p_hike)}</td>
-          <td class="num dim">${fix2(m.cum_cuts)}</td></tr>`));
-      }
-    };
-    paint(data);
-    let last = 0;
-    async function refresh() {
-      const now = Date.now();
-      if (now - last < 5000) return;
-      last = now;
-      try {
-        const fresh = await getWirp();
-        paint(fresh);
-        const head = body.querySelector('[data-c="whead"]');
-        if (head) head.textContent = `SOFR ${fix2(fresh.current)}% · 3M ${fix2(fresh.u3)}% · ${fresh.note.toUpperCase()}`;
-      } catch { /* keep the last odds */ }
-    }
-    return {
-      watch: ['SOFR Index', 'USGG3M Index', 'USGG2YR Index'],
-      onTick() { refresh(); },                 // odds reprice as the front curve moves
     };
   },
 });
@@ -3351,7 +3113,7 @@ const MAP_POINTS = [
   ['UKX Index', 51.5, -0.1], ['DAX Index', 50.1, 8.7], ['CAC Index', 48.9, 2.3],
   ['SMI Index', 47.4, 8.5], ['NKY Index', 35.7, 139.7], ['HSI Index', 22.3, 114.2],
   ['SHCOMP Index', 31.2, 121.5], ['KOSPI Index', 37.6, 127.0], ['TWSE Index', 25.0, 121.5],
-  ['SENSEX Index', 19.1, 72.9], ['AS51 Index', -33.9, 151.2],
+  ['AS51 Index', -33.9, 151.2],
 ];
 def('MAP', {
   title: () => 'World Markets Map',
@@ -4170,14 +3932,11 @@ def('HELP', {
       ['IMAP', 'Market-cap heatmap of the equity universe', 'IMAP'],
       ['SECT', 'Sector board — preferreds, commodities, indices, any sector', 'SECT COMMODITY'],
       ['COR', 'Correlation matrix + beta vs SPX', 'COR AAPL MSFT NVDA'],
-      ['OMON', 'Option monitor — Black-Scholes chain & greeks', 'OMON AAPL US Equity'],
       ['ECO', 'Economic calendar & latest prints — real FRED/FOMC data', 'ECO'],
       ['GC', 'US Treasury yield curve — animated history', 'GC'],
-      ['BOND', 'Bond market — treasuries, corporates, munis', 'BOND GOVT'],
-      ['YAS', 'Yield & spread analysis — duration, DV01, cashflows', 'YAS T 4.0 08/34 Govt'],
-      ['MMKT', 'Money markets — SOFR, repo, CP, policy gap', 'MMKT'],
-      ['MTGE', 'MBS coupon ladder — negative convexity, CPR', 'MTGE'],
-      ['WIRP', 'Central-bank meeting odds off the front curve', 'WIRP'],
+      ['BOND', 'US Treasuries — live benchmark prices and yields', 'BOND'],
+      ['YAS', 'Yield & spread analysis — duration, DV01, cashflows', 'YAS T 10Y Govt'],
+      ['MMKT', 'Money markets — SOFR, repo, policy gap', 'MMKT'],
       ['WHLS', 'Whale watch — what the big funds hold & changed (SEC 13F)', 'WHLS'],
       ['CONG', 'Congress trades — STOCK Act PTRs, most-bought leaderboard', 'CONG'],
       ['INSID', 'Insider buying — Form 4 open-market purchases & clusters', 'INSID'],
@@ -4215,13 +3974,13 @@ def('HELP', {
         mini chart and live stats. Chart studies: ICHI (Ichimoku),
         DONCH (Donchian), BOLL, RSI, MACD, STOCH, ATR, VWAP.<br>
         Market sector suffixes work like the real terminal: <b>US Equity</b>, <b>Index</b>, <b>Curncy</b>, <b>Comdty</b>.<br>
-        Function keys F1–F12 above map to market sectors; F2/F3/F6 open bond screens,
-        F4 MTGE and F5 M-MKT open the money-market screens, F1 = HELP. Type anywhere to jump
+        Function keys on the strip above map to market sectors: F2 opens Treasuries,
+        F5 M-MKT the money markets, F1 = HELP. Type anywhere to jump
         to the command line. Link a panel with the 🔗 button, activate a security anywhere to
         sync linked panels. Double-click a panel header to maximize it. Save/recall workspaces
         with <span class="cy" data-cmd="SCEN">SCEN 1</span> / <span class="cy" data-cmd="RCL">RCL 1</span>.
         Most tables export CSV; charts export CSV and PNG. Try an unmapped cross:
-        <span class="cy" data-cmd="CADJPY">CADJPY</span> — synthetic FX crosses are built on the fly.
+        <span class="cy" data-cmd="CADJPY">CADJPY</span> — FX crosses are calculated from their two live USD rates.
       </div>`;
     return {};
   },

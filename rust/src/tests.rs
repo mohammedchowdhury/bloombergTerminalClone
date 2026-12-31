@@ -4,7 +4,7 @@ use crate::live::{parse_cnbc, parse_fomc, parse_rss, Breaker, Quote};
 use crate::market::{Bar, Market};
 use crate::server::{disk_file, parse_query, Request};
 use crate::util::*;
-use crate::{bonds, desk, feeds, hub, options};
+use crate::{bonds, feeds, hub};
 use std::collections::HashMap;
 
 fn quote(last: f64, prev: f64) -> Quote {
@@ -30,11 +30,8 @@ fn money_keeps_its_sign() {
 fn nothing_is_shown_without_a_real_quote() {
     let mut m = Market::new();
     assert!(m.quote("AAPL US Equity").is_none());
-    assert!(m.quote("T 4.0 08/34 Govt").is_none()); // curve leg not real yet
+    assert!(m.quote("T 10Y Govt").is_none());
     assert!(m.ensure_cross("AUD", "JPY").is_none());
-    assert_eq!(desk::mbs_from(&mut m)["rows"], json!([]));
-    let w = desk::wirp_from(&mut m);
-    assert!(rows(&w, "meetings").iter().all(|x| x["p_cut25"].is_null() && x["bank"] == "FED"));
     m.apply_quote("AAPL US Equity", &quote(200.0, 198.0));
     let q = m.quote("AAPL US Equity").unwrap();
     assert_eq!((&q["px"], &q["chg"]), (&json!(200.0), &json!(2.0)));
@@ -69,25 +66,37 @@ fn cross_change_comes_from_its_legs() {
 }
 
 #[test]
-fn bond_change_follows_the_curve() {
+fn treasuries_show_the_quoted_price() {
+    let maturity = add_days(today(), 3600);
+    let row = json!({"FormattedQuoteResult": {"FormattedQuote": {"symbol": "US10Y", "last": "5.076%", "previous_day_closing": "5.056%",
+        "coupon": "5.00%", "maturity_date": maturity.to_string(), "bond_last_price": "99.4063", "bond_prev_day_closing_price": "99.5625"}}});
+    let mut out = HashMap::new();
+    parse_cnbc(&row, &["US10Y".into()], &mut out);
     let mut m = Market::new();
-    let q = Quote { high: Some(4.12), low: Some(3.99), open: Some(4.0), ..quote(4.10, 4.00) };
-    m.apply_quote("USGG10YR Index", &q);
-    let b = m.quote("T 4.0 08/34 Govt").unwrap();
+    m.apply_quote("T 10Y Govt", &out["US10Y"]);
+    let b = m.quote("T 10Y Govt").unwrap();
     let f = |k| gf(&b, k).unwrap();
-    assert_eq!(f("yld_chg_bp"), 10.0);
-    assert!(f("chg") < 0.0 && f("low") < f("px") && f("px") < f("prev_close") && f("prev_close") < f("high"));
+    assert_eq!((f("px"), f("yld"), f("yld_chg_bp"), f("coupon")), (99.4063, 5.076, 2.0, 5.0));
+    assert!(f("chg") < 0.0 && f("mod_dur") > 6.0 && f("mod_dur") < 9.0);
+    // the same yield without a price is not a bond quote
+    let mut m = Market::new();
+    m.apply_quote("T 10Y Govt", &quote(5.076, 5.056));
+    assert!(m.quote("T 10Y Govt").is_none());
 }
 
 #[test]
-fn bond_and_option_math() {
+fn month_end_coupons_stay_on_month_ends() {
+    let days = bonds::schedule(iso("2028-12-31").unwrap(), iso("2026-12-31").unwrap());
+    let days: Vec<String> = days.iter().map(|d| d.to_string()).collect();
+    assert_eq!(days, ["2027-06-30", "2027-12-31", "2028-06-30", "2028-12-31"]);
+}
+
+#[test]
+fn bond_math() {
     let t = iso("2026-01-15").unwrap();
     let sched = bonds::schedule(iso("2036-01-15").unwrap(), t);
     let p = bonds::price(0.05, 5.0, &sched, t);
-    assert!((p.dirty - 100.0).abs() < 0.02 && p.accrued.abs() < 1e-9);
-    let [c, ..] = options::bs(100.0, 95.0, 0.5, 0.04, 0.3, true);
-    let [p, ..] = options::bs(100.0, 95.0, 0.5, 0.04, 0.3, false);
-    assert!((c - p - (100.0 - 95.0 * (-0.02f64).exp())).abs() < 1e-10); // put-call parity
+    assert!((p.clean + p.accrued - 100.0).abs() < 0.02 && p.accrued.abs() < 1e-9);
 }
 
 #[test]
@@ -406,7 +415,7 @@ fn http_server_survives_hostile_traffic() {
     talk(port, format!("GET / HTTP/1.1\r\nX: {}", "a".repeat(200_000)).as_bytes());
     let all: Vec<usize> = (0..200).collect();
     let ok = par_map(&all, 20, |i| {
-        let p = ["/api/status", "/api/screen", "/api/bonds", "/js/main.js", "/api/wirp", "/api/prefs?key=t"][i % 6];
+        let p = ["/api/status", "/api/screen", "/api/bonds", "/js/main.js", "/api/fomc", "/api/prefs?key=t"][i % 6];
         get(p, "Connection: close\r\n").starts_with("HTTP/1.1 200")
     });
     assert!(ok.iter().all(|x| *x));

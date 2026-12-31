@@ -67,15 +67,12 @@ SEC_USER_AGENT="Your Name you@example.com" ./run.sh   # recommended — SEC reje
 | `IMAP`| Market-cap treemap heatmap, live-colored           | `IMAP`                                       |
 | `SECT`| Sector board — any sector or asset class, live     | `SECT COMMODITY`, `SECT Preferred Stock`, `SECT ETF` |
 | `COR` | Correlation matrix + beta vs SPX (1M–1Y)           | `COR AAPL MSFT NVDA`                         |
-| `OMON`| Option monitor — Black-Scholes chain, greeks, smile| `OMON AAPL US Equity`                        |
 | `ECO` | Economic calendar and latest prints — FRED and FOMC data | `ECO`                              |
 | `GC`  | US Treasury yield curve — animated history         | `GC`                                         |
-| `BOND`| Bond market — treasuries, corporates, munis        | `BOND GOVT` (F2/F3/F6)                       |
-| `YAS` | Yield & spread — duration, DV01, convexity, cashflows | `YAS T 4.0 08/34 Govt`                    |
-| `MMKT`| Money markets — SOFR/repo/CP, policy gap (F5)      | `MMKT`                                       |
-| `MTGE`| MBS coupon ladder — negative convexity, CPR (F4)   | `MTGE`                                       |
-| `WIRP`| Central-bank meeting odds off the front curve      | `WIRP`                                       |
-| `EE`  | Earnings estimates & surprise history              | `EE AAPL US Equity`                          |
+| `BOND`| US Treasuries — live benchmark prices and yields (F2) | `BOND`                                   |
+| `YAS` | Yield & spread — duration, DV01, convexity, cashflows | `YAS T 10Y Govt`                          |
+| `MMKT`| Money markets — SOFR/repo, policy gap (F5)      | `MMKT`                                       |
+| `EE`  | Earnings history — as filed with the SEC            | `EE AAPL US Equity`                          |
 | `FA`  | Financial analysis — annual statements             | `FA MSFT US Equity`                          |
 | `G2`  | Comparative chart — two securities rebased to 100  | `G2 AAPL MSFT`                               |
 | `MAP` | World markets bubble map                           | `MAP`                                        |
@@ -114,13 +111,10 @@ history show "NO DATA".
 Every provider degrades independently: a failure leaves that symbol at its last real
 price and backs off.
 
-**Bonds** (`rust/src/bonds.rs`) are derived instruments: each quote re-derives the
-yield from its curve leg (plus credit spread) and runs standard semiannual bond
-math — clean/dirty price, accrued interest, Macaulay/modified duration, DV01,
-convexity — so bond prices tick inversely with the curve every second. F2 GOVT,
-F3 CORP and F6 MUNI open the `BOND` market screens; `YAS <bond>` gives the full
-yield-and-spread analysis with the cashflow schedule and a ±200bp price/yield
-sensitivity chart. Every function key now opens a screen: F4 MTGE, F5 M-MKT,
+**Bonds** (`rust/src/bonds.rs`): Treasury prices, yields, coupons and maturities are live
+quotes. Accrued interest, duration, DV01 and convexity are standard bond maths on those.
+`YAS <bond>` adds the cashflow schedule and a ±200bp price/yield chart. The function keys
+open F2 GOVT (Treasuries), F5 M-MKT,
 F7 PFD (preferred-stock board), F8 EQUITY (screener), F9 CMDTY (commodities),
 F10 CURNCY (FX matrix), F11 INDEX (index board) — clickable on the strip and
 wired to the physical keys too. `SECT <sector>` opens a live board for any
@@ -150,12 +144,9 @@ The server is in `rust/src/`: `live.rs` (feeds and history), `market.rs` (quotes
 | `GET /api/most` | most active equities |
 | `GET /api/screen` | whole-universe quote rows (screener) |
 | `GET /api/curve` | yield curve — live tenors + official history snapshots |
-| `GET /api/bonds?sector=` · `/api/bonds/analysis?symbol=` | bond list + full YAS analytics |
-| `GET /api/mtge` | MBS coupon ladder (prepay model) |
-| `GET /api/wirp` | central-bank meeting odds off the front curve |
+| `GET /api/bonds` · `/api/bonds/analysis?symbol=` | bond list + full YAS analytics |
 | `GET /api/fund?symbol=` | as-filed SEC fundamentals — annuals, quarters, sector comps |
 | `GET /api/stats` | server counters — ticks, requests, poll hits, caches |
-| `GET /api/options?symbol=` | Black-Scholes option chain + greeks |
 | `GET /api/alerts` · `/add` · `/remove` · `/clear` | price alerts |
 | `GET /api/prefs?key=` · `POST /api/prefs` | server-side client state store |
 | `GET /api/status` | feed health |
@@ -166,7 +157,5 @@ The server is in `rust/src/`: `live.rs` (feeds and history), `market.rs` (quotes
 - Watchlists and portfolio positions persist in `localStorage` and are mirrored to
   `data/prefs.json` so they survive across browsers; alerts live server-side.
 - DES fundamentals (market cap, P/E, dividend yield) come from CNBC where available.
-- Options (OMON) are a model: educational Black-Scholes prices with volatility estimated
-  from real price history, not market quotes.
 - Public endpoints are rate-limited; the terminal paces itself and degrades silently.
 - Nothing here is investment advice; it is a UI/engineering homage.

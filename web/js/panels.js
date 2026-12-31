@@ -317,7 +317,7 @@ export function toggleMax(p) {
 }
 
 /* ---------------- linked panels: sync a security across panels ----------- */
-const SEC_FNS = new Set(['DES', 'GP', 'GIP', 'QR', 'N', 'OMON', 'RV']);
+const SEC_FNS = new Set(['DES', 'GP', 'GIP', 'QR', 'N', 'RV']);
 
 export function activateSecurity(sym, skip) {
   for (const p of slots) {
