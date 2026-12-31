@@ -288,6 +288,18 @@ pub fn every(secs: f64, name: &'static str, mut f: impl FnMut() + Send + 'static
     });
 }
 
+/// Like `every`, for jobs that can fail: a failed pass is retried after five
+/// minutes instead of a full period, so an outage at startup heals itself.
+pub fn every_ok(secs: f64, name: &'static str, mut f: impl FnMut() -> bool + Send + 'static) {
+    std::thread::spawn(move || loop {
+        let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut f)).unwrap_or(false);
+        if !ok {
+            eprintln!("{name}: pass failed, will retry");
+        }
+        sleep(if ok { secs } else { secs.min(300.0) });
+    });
+}
+
 // --- CPython-compatible random.Random --------------------------------------
 // The simulated market is seeded per symbol: matching Mersenne Twister draw
 // for draw makes both servers show the same simulated history.

@@ -530,8 +530,17 @@ pub fn hist_cached() -> usize {
     lock(&HIST).len()
 }
 
-/// Real bars for a range, or None when no real source covers it.
+/// Real bars for a range, or None when no real source covers it. When the
+/// source is down, daily bars up to a day old stand in: every bar is dated.
 pub fn history(sym: &str, rng: &str) -> Option<(Vec<Bar>, &'static str)> {
+    fresh_history(sym, rng).or_else(|| {
+        let c = lock(&HIST);
+        let (t, b, s) = c.get(&(sym.to_string(), rng.to_string()))?;
+        (rng != "1D" && rng != "5D" && now() - t < 86400.0).then(|| (b.clone(), *s))
+    })
+}
+
+fn fresh_history(sym: &str, rng: &str) -> Option<(Vec<Bar>, &'static str)> {
     let intraday = rng == "1D" || rng == "5D";
     let key = (sym.to_string(), rng.to_string());
     if let Some((t, b, s)) = lock(&HIST).get(&key) {
@@ -738,8 +747,14 @@ pub fn real_news(sym: Option<&str>, query: Option<&str>) -> Res<Vec<Value>> {
             return Ok(items.clone());
         }
     }
-    let raw = http(&url, 8, BROWSER_UA, "application/rss+xml, application/xml, text/xml")?;
-    let items = parse_rss(&String::from_utf8_lossy(&raw), src, max)?;
+    let got = http(&url, 8, BROWSER_UA, "application/rss+xml, application/xml, text/xml")
+        .map_err(String::from)
+        .and_then(|raw| parse_rss(&String::from_utf8_lossy(&raw), src, max));
+    let items = match got {
+        Ok(i) => i,
+        // headlines carry their own times, so the last good ones stay honest
+        Err(e) => return lock(&CACHE).get(&url).map(|c| c.1.clone()).ok_or(e),
+    };
     let mut c = lock(&CACHE);
     while c.len() > 200 {
         c.shift_remove_index(0); // bounded: queries come from the client
@@ -766,7 +781,10 @@ pub fn sec_master() -> Res<Arc<Master>> {
             return Ok(m.clone());
         }
     }
-    let d = sec_json("https://www.sec.gov/files/company_tickers.json", 25)?;
+    let d = match sec_json("https://www.sec.gov/files/company_tickers.json", 25) {
+        Ok(d) => d,
+        Err(e) => return c.as_ref().map(|c| c.1.clone()).ok_or(e), // yesterday's list still works
+    };
     let one = |v: &Value| {
         Some((gs(v, "ticker").to_uppercase(), Company { title: gs(v, "title").to_uppercase(), cik: v["cik_str"].as_u64()? }))
     };

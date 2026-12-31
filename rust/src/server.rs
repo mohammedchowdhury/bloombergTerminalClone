@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{LazyLock, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_STREAM_SYMBOLS: usize = 400;
@@ -28,15 +28,45 @@ static REQUESTS: AtomicUsize = AtomicUsize::new(0);
 pub fn serve(listener: TcpListener, strict_host: bool) {
     static OPEN: AtomicUsize = AtomicUsize::new(0);
     LazyLock::force(&START);
-    for s in listener.incoming().flatten() {
+    for s in listener.incoming() {
+        let Ok(s) = s else {
+            sleep(0.05); // out of file handles: do not spin
+            continue;
+        };
         if OPEN.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             OPEN.fetch_sub(1, Ordering::SeqCst);
             continue; // dropped: closes the socket
         }
-        std::thread::spawn(move || {
+        let run = move || {
             let _ = connection(s, strict_host); // an error is a client that left
             OPEN.fetch_sub(1, Ordering::SeqCst);
-        });
+        };
+        if std::thread::Builder::new().spawn(run).is_err() {
+            OPEN.fetch_sub(1, Ordering::SeqCst); // out of threads: this client retries
+        }
+    }
+}
+
+/// Socket reads that stop at a deadline, however slowly bytes drip in.
+struct Timed {
+    socket: TcpStream,
+    until: Instant,
+}
+
+impl Timed {
+    fn allow(&mut self, secs: u64) {
+        self.until = Instant::now() + Duration::from_secs(secs);
+    }
+}
+
+impl Read for Timed {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.socket.set_read_timeout(Some(left))?;
+        self.socket.read(buf)
     }
 }
 
@@ -137,9 +167,9 @@ fn connection(stream: TcpStream, strict_host: bool) -> std::io::Result<()> {
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
     let mut out = stream.try_clone()?;
-    let mut input = BufReader::new(stream);
+    let mut input = BufReader::new(Timed { socket: stream, until: Instant::now() });
     loop {
-        input.get_ref().set_read_timeout(Some(Duration::from_secs(120)))?; // idle keep-alive
+        input.get_mut().allow(15); // idle keep-alive, and the whole request head
         let Some(req) = read_head(&mut input)? else { return Ok(()) };
         let mut close = req.header("connection").eq_ignore_ascii_case("close");
         let refuse = |code, why: &str| Reply::json(code, json!({"error": why}));
@@ -279,7 +309,7 @@ fn asset_stamp() -> u64 {
 
 // --- prefs ------------------------------------------------------------------------
 
-fn post_body(req: &Request, input: &mut BufReader<TcpStream>) -> Result<Vec<u8>, Reply> {
+fn post_body(req: &Request, input: &mut BufReader<Timed>) -> Result<Vec<u8>, Reply> {
     let refuse = |code, why: &str| Err(Reply::json(code, json!({"error": why})));
     if !req.same_origin() {
         return refuse(403, "cross-site request refused");
@@ -296,7 +326,7 @@ fn post_body(req: &Request, input: &mut BufReader<TcpStream>) -> Result<Vec<u8>,
     }
     let mut body = vec![0; n];
     // a client that declares a body and stalls must not pin the thread
-    let _ = input.get_ref().set_read_timeout(Some(Duration::from_secs(15)));
+    input.get_mut().allow(15);
     if input.read_exact(&mut body).is_err() {
         return refuse(408, "request body timed out");
     }
@@ -315,7 +345,8 @@ fn store_pref(raw: &[u8]) -> Reply {
         return refuse("key required");
     }
     match prefs::set(&key, body["value"].clone()) {
-        Ok(()) => Reply::json(200, json!({"ok": true})),
+        Ok(true) => Reply::json(200, json!({"ok": true})),
+        Ok(false) => Reply::json(500, json!({"error": "could not save to disk"})),
         Err(e) => refuse(&e),
     }
 }

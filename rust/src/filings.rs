@@ -166,15 +166,20 @@ fn pdf_text(raw: &[u8]) -> String {
     std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(raw).unwrap_or_default()).unwrap_or_default()
 }
 
-pub fn scan_congress() {
+/// False when the Clerk's site was unreachable: the last good list stays up.
+pub fn scan_congress() -> bool {
     static DONE: LazyLock<Mutex<HashMap<String, Arc<Vec<Trade>>>>> = LazyLock::new(Default::default); // immutable filings
     lock(&CONGRESS).scanning = true;
     let year = today().year();
     let mut seen = HashSet::new();
     let mut trades = Vec::new();
+    let (mut asked, mut answered) = (0, 0);
     for last in TRACKED {
         for y in [year, year - 1] {
-            for f in house_search(last, y).unwrap_or_default() {
+            let found = house_search(last, y);
+            asked += 1;
+            answered += usize::from(found.is_ok());
+            for f in found.unwrap_or_default() {
                 if !seen.insert(f.id.clone()) {
                     continue;
                 }
@@ -199,8 +204,14 @@ pub fn scan_congress() {
             }
         }
     }
+    let ok = answered * 2 > asked;
+    if !ok && (answered == 0 || !lock(&CONGRESS).trades.is_empty()) {
+        lock(&CONGRESS).scanning = false;
+        return false;
+    }
     trades.sort_by_key(|t| std::cmp::Reverse((t.filed, t.notif_date)));
     *lock(&CONGRESS) = Congress { updated: Some(stamp()), scanning: false, trades };
+    ok
 }
 
 pub fn congress(who: Option<&str>) -> Value {
@@ -373,8 +384,8 @@ pub fn insiders() -> Value {
     lock(&INSIDERS).clone()
 }
 
-pub fn scan_insiders() {
-    let Ok(master) = sec_master() else { return };
+pub fn scan_insiders() -> bool {
+    let Ok(master) = sec_master() else { return false };
     lock(&INSIDERS)["scanning"] = json!(true);
     let issuers: Vec<(String, u64)> = {
         let m = market();
@@ -385,7 +396,8 @@ pub fn scan_insiders() {
     let from = add_days(cutoff, -7).to_string();
     let per_issuer = par_map(&issuers, 4, |(ticker, cik)| {
         let (mut out, mut forms, mut failed) = (Vec::new(), 0, 0);
-        for (acc, filed, _) in submissions(*cik, "4").unwrap_or_default() {
+        let Ok(list) = submissions(*cik, "4") else { return (out, 0, 0, false) };
+        for (acc, filed, _) in list {
             if filed < from {
                 continue;
             }
@@ -403,8 +415,14 @@ pub fn scan_insiders() {
                     "url": format!("{}/{acc}-index.htm", folder(*cik, &acc))}));
             }
         }
-        (out, forms, failed)
+        (out, forms, failed, true)
     });
+    // SEC unreachable for most companies: keep the last good scan
+    let ok = per_issuer.iter().filter(|r| r.3).count() * 2 > issuers.len();
+    if !ok {
+        lock(&INSIDERS)["scanning"] = json!(false);
+        return false;
+    }
     let (forms, failed) = per_issuer.iter().fold((0, 0), |a, r| (a.0 + r.1, a.1 + r.2));
     let mut trades: Vec<Value> = per_issuer.into_iter().flat_map(|r| r.0).collect();
     trades.sort_by(|a, b| (gs(b, "filed"), gs(b, "tx_date")).cmp(&(gs(a, "filed"), gs(a, "tx_date"))));
@@ -419,6 +437,7 @@ pub fn scan_insiders() {
     s["clusters"] = json!(clusters);
     trades.truncate(250);
     s["trades"] = json!(trades);
+    true
 }
 
 /// Several insiders buying the same name is the headline signal.
@@ -669,7 +688,7 @@ impl<'a> Names<'a> {
 static OVERLAP: Mutex<Option<Value>> = Mutex::new(None);
 
 /// Stocks held in common across the tracked funds' latest filings.
-pub fn build_overlap() {
+pub fn build_overlap() -> bool {
     #[derive(Default)]
     struct Held {
         issuer: String,
@@ -677,7 +696,7 @@ pub fn build_overlap() {
         funds: BTreeSet<&'static str>,
         value: f64,
     }
-    let Ok(master) = sec_master() else { return };
+    let Ok(master) = sec_master() else { return false };
     let names = Names::new(&master);
     let mut held: IndexMap<String, Held> = IndexMap::new();
     let mut used = 0;
@@ -697,8 +716,8 @@ pub fn build_overlap() {
             h.value += p.value;
         }
     }
-    if used == 0 {
-        return; // SEC unreachable: keep the last build
+    if used * 2 < FUNDS.len() && (used == 0 || lock(&OVERLAP).is_some()) {
+        return false; // SEC unreachable: keep the last build
     }
     let mut v: Vec<Held> = held.into_values().collect();
     v.sort_by(|a, b| b.funds.len().cmp(&a.funds.len()).then(b.value.total_cmp(&a.value)));
@@ -712,7 +731,8 @@ pub fn build_overlap() {
         "source": "live", "updated": stamp(), "funds_scanned": FUNDS.len(), "funds_used": used, "matched": matched,
         "note": "COMMON HOLDINGS ACROSS TRACKED WHALE FUNDS — EACH FUND'S LATEST 13F QUARTER, SO PERIODS CAN DIFFER",
         "stocks": v.len(), "rows": top, "scanning": false,
-    }));
+    }));    used * 2 >= FUNDS.len()
+
 }
 
 pub fn overlap() -> Value {

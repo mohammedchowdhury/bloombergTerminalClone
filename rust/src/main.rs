@@ -89,9 +89,9 @@ fn main() {
                 sleep(1.0);
             }
         });
-        every(1800.0, "congress", filings::scan_congress);
-        every(6.0 * 3600.0, "insiders", filings::scan_insiders);
-        every(12.0 * 3600.0, "13F overlap", filings::build_overlap);
+        every_ok(1800.0, "congress", filings::scan_congress);
+        every_ok(6.0 * 3600.0, "insiders", filings::scan_insiders);
+        every_ok(12.0 * 3600.0, "13F overlap", filings::build_overlap);
     }
     if mode != Mode::Live {
         news::seed();

@@ -29,22 +29,27 @@ fn load(path: &Path) -> Map<String, Value> {
 }
 
 /// Write-then-rename: a reader never sees half a file.
-pub fn write_atomic(path: &Path, text: &str) {
+/// False when the disk refused.
+pub fn write_atomic(path: &Path, text: &str) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)).is_err() {
-        let _ = std::fs::remove_file(&tmp); // persistence is best-effort
+    let done = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path));
+    if let Err(e) = &done {
+        eprintln!("could not save {name}: {e}");
+        let _ = std::fs::remove_file(&tmp);
     }
+    done.is_ok()
 }
 
 pub fn get(key: &str) -> Value {
     lock(&STORE).get(key).cloned().unwrap_or(Value::Null)
 }
 
-pub fn set(key: &str, value: Value) -> Res<()> {
+/// Ok(false): kept in memory, but not saved to disk.
+pub fn set(key: &str, value: Value) -> Res<bool> {
     if key.chars().count() > 40 {
         return Err("key too long (40 chars max)".into());
     }
@@ -57,6 +62,5 @@ pub fn set(key: &str, value: Value) -> Res<()> {
     }
     s.insert(key.into(), value);
     let text = serde_json::to_string_pretty(&*s).unwrap_or_default();
-    write_atomic(&data_dir().join("prefs.json"), &text);
-    Ok(())
+    Ok(write_atomic(&data_dir().join("prefs.json"), &text))
 }

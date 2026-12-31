@@ -260,7 +260,9 @@ pub fn jobs(fresh: bool) -> Value {
     static CACHE: Mutex<Option<(f64, Value)>> = Mutex::new(None);
     let old = lock(&CACHE).clone();
     if let Some((t, p)) = &old {
-        if !fresh && now() - t < 600.0 {
+        // rows still missing after an outage are retried soon
+        let full = rows(p, "rows").iter().all(|r| !r["last"].is_null() && r["stale"] != true);
+        if !fresh && now() - t < if full { 600.0 } else { 30.0 } {
             return p.clone();
         }
     }
